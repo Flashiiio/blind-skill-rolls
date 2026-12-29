@@ -6,11 +6,11 @@
     <div class="bsr-card__body">
       <p class="bsr-hint">{{labels.modeHint}}</p>
       <div class="bsr-form-group">
-        <label class="bsr-form-group__label">{{labels.modeName}}</label>
-        <select name="dsMode" class="bsr-form-group__control">
-          <option value="public" {{#if modePublic}}selected{{/if}}>{{labels.modePublic}}</option>
-          <option value="privatroll" {{#if modePrivate}}selected{{/if}}>{{labels.modePrivate}}</option>
-          <option value="blindroll" {{#if modeBlind}}selected{{/if}}>{{labels.modeBlind}}</option>
+        <label class="bsr-form-group__label" for="bsr-death-mode">{{labels.modeName}}</label>
+        <select id="bsr-death-mode" name="dsMode" class="bsr-form-group__control">
+          <option value="{{values.public}}" {{#if modePublic}}selected{{/if}}>{{labels.modePublic}}</option>
+          <option value="{{values.private}}" {{#if modePrivate}}selected{{/if}}>{{labels.modePrivate}}</option>
+          <option value="{{values.blind}}" {{#if modeBlind}}selected{{/if}}>{{labels.modeBlind}}</option>
         </select>
       </div>
 
@@ -25,6 +25,6 @@
 
   <footer class="bsr-footer">
     <button type="button" class="bsr-btn" data-action="cancel">{{labels.cancel}}</button>
-    <button type="submit" class="bsr-btn bsr-btn-primary" data-action="save">{{labels.save}}</button>
+    <button type="submit" class="bsr-btn bsr-btn-primary">{{labels.save}}</button>
   </footer>
 </form>

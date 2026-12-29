@@ -1,17 +1,17 @@
-import { MOD } from "../../core/constants.js";
 import { dbgWarn } from "../../debug/logger.js";
+import { runAction } from "../../ui/run-action.js";
 import {
   FLAG_SCOPE, FLAG_KEY_REVEALED,
-  maskLabel, L, isGM,
-  isNpcRevealed, isNpcPermanentlyRevealed,
+  maskLabel, L, isGM, isMaskingEnabled,
+  isNpcRevealed, isNpcPermanentlyRevealed, viewerSeesRealName, nameToggleIcon,
   docFromUuidSync
 } from "./reveal-state.js";
-import { refreshByKeys } from "./chat-masking.js";
+import { isHtmlElement } from "../../ui/windows.js";
 
 // ---- Combat Tracker Dock ----
 export function forceRefreshCombatDock({ full = false } = {}): void {
   try {
-    const dock = ui?.combatDock as any; if (!dock) return;
+    const dock = ui?.combatDock; if (!dock) return;
     const hasElement = !!dock.element || !!dock.rendered || !!document.querySelector("#combat-dock");
     if (full && hasElement && typeof dock.setupCombatants === "function") {
       try { dock.setupCombatants(); } catch (e) { dbgWarn("dock.setupCombatants failed", e); }
@@ -31,75 +31,79 @@ export function refreshNativeCombatTracker(): void {
 }
 
 // ---- Combatant Helpers ----
-function getCombatantTokenDoc(combatant: any): any {
+function getCombatantTokenDoc(combatant: Combatant | null | undefined): TokenDocument | null {
   try { if (combatant?.token?.documentName === "Token") return combatant.token; } catch { /* ignore */ }
   try {
     const sceneId = combatant?.sceneId || combatant?.combat?.scene?.id || canvas?.scene?.id;
     const tokenId = combatant?.tokenId || combatant?.token?.id;
-    if (sceneId && tokenId) return docFromUuidSync(`Scene.${sceneId}.Token.${tokenId}`) ?? null;
+    if (sceneId && tokenId) return docFromUuidSync(`Scene.${sceneId}.Token.${tokenId}`) as TokenDocument | null ?? null;
   } catch { /* ignore */ }
   return null;
 }
 
-function isCombatantRevealed(combatant: any): boolean {
+function isCombatantRevealed(combatant: Combatant | null | undefined): boolean {
   const tokenDoc = getCombatantTokenDoc(combatant);
   return isNpcRevealed(combatant?.actor ?? tokenDoc?.actor ?? null, tokenDoc);
 }
 
-function getCombatantRealName(combatant: any): string {
-  const tokenDoc = getCombatantTokenDoc(combatant);
-  return tokenDoc?.name || combatant?.token?.name || combatant?.actor?.name || combatant?.name || maskLabel();
+/** Foundry resolves `Combatant#name` itself: the combatant's own name, else its token's, else its actor's. */
+function getCombatantRealName(combatant: Combatant | null | undefined): string {
+  return combatant?.name || getCombatantTokenDoc(combatant)?.name || combatant?.actor?.name || maskLabel();
 }
 
-function getTrackerDisplayName(combatant: any): string {
+function getTrackerDisplayName(combatant: Combatant | null | undefined): string {
   if (!combatant) return maskLabel();
   if (game.user?.isGM) return getCombatantRealName(combatant);
   const tokenDoc = getCombatantTokenDoc(combatant);
   const actor = combatant?.actor ?? tokenDoc?.actor ?? null;
-  if (actor?.type === "character") return getCombatantRealName(combatant);
+  // A combatant without actor and token is no NPC (Combat Tracker Dock creates its events that way).
+  if (!actor && !tokenDoc) return getCombatantRealName(combatant);
+  if (actor?.type === "character" || viewerSeesRealName(actor)) return getCombatantRealName(combatant);
   return isCombatantRevealed(combatant) ? getCombatantRealName(combatant) : maskLabel();
 }
 
 // ---- Dock Patching ----
 const DOCK_MOD = "combat-tracker-dock";
 
+/** A Dock portrait instance, as far as the wrapped name getter reads it. */
+interface DockPortrait {
+  combatant?: Combatant | null;
+}
+
+/** The wrapped getter carries a marker, so a second init hook does not wrap it again. */
+type NameGetter = (() => unknown) & { _bsrPatched?: boolean };
+
 export function registerDockPatch(): void {
-  Hooks.once(`${DOCK_MOD}-init`, (api: any) => {
+  Hooks.once(`${DOCK_MOD}-init`, (api: FoundryCONFIG["combatTrackerDock"]) => {
     try {
-      const PortraitClass = api?.CombatantPortrait ?? (CONFIG as any)?.combatTrackerDock?.CombatantPortrait;
+      const PortraitClass = api?.CombatantPortrait ?? CONFIG?.combatTrackerDock?.CombatantPortrait;
       if (!PortraitClass?.prototype) return;
       const descriptor = Object.getOwnPropertyDescriptor(PortraitClass.prototype, "name");
-      if (!descriptor?.get || (descriptor.get as any)?._bsrPatched) return;
+      if (!descriptor?.get || (descriptor.get as NameGetter)?._bsrPatched) return;
       const originalGetter = descriptor.get;
-      const wrappedGetter = function (this: any) { try { originalGetter.call(this); } catch { /* ignore */ } return getTrackerDisplayName(this.combatant); };
-      (wrappedGetter as any)._bsrPatched = true;
+      const wrappedGetter: NameGetter = function (this: DockPortrait) {
+        let dockName: unknown;
+        try { dockName = originalGetter.call(this); } catch { dockName = undefined; }
+        // The Dock hides a name (its `displayName` setting) by returning something other than the combatant's name.
+        // That stays hidden; BSR only masks names the Dock would show.
+        const shown: unknown = this.combatant?.name;
+        if (typeof dockName === "string" && (!isMaskingEnabled() || (typeof shown === "string" && dockName !== shown))) return dockName;
+        return getTrackerDisplayName(this.combatant);
+      };
+      wrappedGetter._bsrPatched = true;
       Object.defineProperty(PortraitClass.prototype, "name", { get: wrappedGetter, configurable: true });
       forceRefreshCombatDock();
     } catch (e) { dbgWarn("failed to patch Combat Tracker Dock", e); }
   });
 }
 
-// ---- Dock-related Hooks ----
-export function registerDockHooks(): void {
-  Hooks.on("updateToken", (_scene: any, _token: any, diff: any) => {
-    try {
-      if (diff?.flags?.[FLAG_SCOPE] && Object.prototype.hasOwnProperty.call(diff.flags[FLAG_SCOPE], FLAG_KEY_REVEALED)) forceRefreshCombatDock();
-    } catch { /* ignore */ }
-  });
-
-  Hooks.on("updateCombatant", () => forceRefreshCombatDock());
-  Hooks.on("createCombatant", () => forceRefreshCombatDock());
-  Hooks.on("deleteCombatant", () => forceRefreshCombatDock());
-  Hooks.on("renderCombatTracker", () => { setTimeout(() => forceRefreshCombatDock(), 0); });
-}
-
 // ---- Native Combat Tracker Masking ----
 export function maskNativeCombatTracker(html: HTMLElement): void {
-  if (!(html instanceof HTMLElement) || isGM()) return;
-  try { if (!game.settings.get(MOD, "bsrNpcMaskDefault")) return; } catch { return; }
+  if (!isHtmlElement(html) || isGM() || !isMaskingEnabled()) return;
   for (const entry of html.querySelectorAll(".combatant")) {
     const combatant = game.combat?.combatants?.get?.((entry as HTMLElement).dataset?.combatantId!); if (!combatant) continue;
-    const actor = combatant.actor ?? null; if (actor?.type === "character") continue;
+    const actor = combatant.actor ?? null; if (actor?.type === "character" || viewerSeesRealName(actor)) continue;
+    if (!actor && !combatant.token) continue;
     if (!isNpcRevealed(actor, combatant.token ?? null)) {
       const label = maskLabel();
       const nameEl = entry.querySelector(".token-name > .name");
@@ -110,8 +114,7 @@ export function maskNativeCombatTracker(html: HTMLElement): void {
 }
 
 export function markRevealedInCombatTracker(html: HTMLElement): void {
-  if (!(html instanceof HTMLElement) || !isGM()) return;
-  try { if (!game.settings.get(MOD, "bsrNpcMaskDefault")) return; } catch { return; }
+  if (!isHtmlElement(html) || !isGM() || !isMaskingEnabled()) return;
   for (const entry of html.querySelectorAll(".combatant")) {
     entry.querySelectorAll(".bsr-perm-badge").forEach(b => b.remove());
     const combatant = game.combat?.combatants?.get?.((entry as HTMLElement).dataset?.combatantId!); if (!combatant) continue;
@@ -121,7 +124,7 @@ export function markRevealedInCombatTracker(html: HTMLElement): void {
       if (nameEl && !nameEl.querySelector(".bsr-perm-badge")) {
         const badge = document.createElement("i");
         badge.className = "fa-solid fa-eye bsr-perm-badge";
-        badge.title = L("BSR.NPC.Label.PermRevealedIndicator", "Permanently revealed to players");
+        badge.title = L("BSR.NPC.Label.PermRevealedIndicator");
         badge.setAttribute("aria-label", badge.title);
         nameEl.appendChild(badge);
       }
@@ -130,43 +133,37 @@ export function markRevealedInCombatTracker(html: HTMLElement): void {
 }
 
 export function addCombatTrackerToggleButtons(html: HTMLElement): void {
-  if (!(html instanceof HTMLElement) || !isGM()) return;
-  try { if (!game.settings.get(MOD, "bsrNpcMaskDefault")) return; } catch { return; }
+  if (!isHtmlElement(html) || !isGM() || !isMaskingEnabled()) return;
   for (const entry of html.querySelectorAll(".combatant")) {
     entry.querySelectorAll(".bsr-ct-toggle").forEach(b => b.remove());
     const combatant = game.combat?.combatants?.get?.((entry as HTMLElement).dataset?.combatantId!); if (!combatant) continue;
     const actor = combatant.actor ?? null; if (!actor || actor.type === "character") continue;
-    const tokenDoc = combatant.token ?? null;
+    // A permanent reveal outranks the token flag; the toggle would change nothing visible (the badge marks the state).
+    if (isNpcPermanentlyRevealed(actor)) continue;
+    // The toggle flips a token flag; a combatant without token only has the permanent reveal in the context menu.
+    const tokenDoc = combatant.token ?? null; if (!tokenDoc) continue;
     const revealed = isNpcRevealed(actor, tokenDoc);
     const btn = document.createElement("a");
     btn.className = "bsr-ct-toggle"; btn.dataset.combatantId = (entry as HTMLElement).dataset.combatantId!;
+    btn.setAttribute("role", "button"); btn.tabIndex = 0;
     const icon = document.createElement("i");
-    icon.className = revealed ? "fa-solid fa-id-badge fa-fw" : "fa-solid fa-mask fa-fw";
+    icon.className = nameToggleIcon(revealed);
     btn.appendChild(icon);
-    const tooltip = revealed ? L("BSR.NPC.Action.HideName", "Hide name") : L("BSR.NPC.Action.RevealName", "Reveal name");
+    const tooltip = revealed ? L("BSR.NPC.Action.HideName") : L("BSR.NPC.Action.RevealName");
     btn.title = tooltip; btn.setAttribute("aria-label", tooltip);
-    btn.addEventListener("click", (ev: Event) => { ev.preventDefault(); ev.stopPropagation(); toggleRevealFromCombatant(entry as HTMLElement); });
+    const toggle = (ev: Event): void => { ev.preventDefault(); ev.stopPropagation(); runAction(() => toggleRevealFromCombatant(entry as HTMLElement)); };
+    btn.addEventListener("click", toggle);
+    btn.addEventListener("keydown", (ev: KeyboardEvent) => { if (ev.key === "Enter" || ev.key === " ") toggle(ev); });
     entry.querySelector(".combatant-controls")?.prepend(btn);
   }
 }
 
 // ---- Toggle from Combatant ----
+/** Flips the token's reveal flag. The `updateToken` hook redraws cards, tracker, and Dock on every client. */
 async function toggleRevealFromCombatant(entry: HTMLElement): Promise<void> {
   const combatant = game.combat?.combatants?.get?.(entry?.dataset?.combatantId!); if (!combatant) return;
   const tokenDoc = combatant.token ?? null; if (!tokenDoc) return;
-  await tokenDoc.setFlag(FLAG_SCOPE, FLAG_KEY_REVEALED, !tokenDoc.getFlag(FLAG_SCOPE, FLAG_KEY_REVEALED));
-  const tid = tokenDoc.id;
-  const sceneId = combatant.combat?.scene?.id ?? canvas?.scene?.id;
-  const keys: string[] = [];
-  if (tid) keys.push(`tid:${tid}`);
-  if (sceneId && tid) keys.push(`t:Scene.${sceneId}.Token.${tid}`);
-  const refreshKeys = keys.length ? keys : null;
-  refreshByKeys(refreshKeys);
-  forceRefreshCombatDock();
-  refreshNativeCombatTracker();
-  try {
-    game.socket?.emit(`module.${MOD}`, { op: "refreshByKeys", keys: refreshKeys });
-    game.socket?.emit(`module.${MOD}`, { op: "refreshCombatDock", full: false });
-    game.socket?.emit(`module.${MOD}`, { op: "refreshNativeTracker" });
-  } catch { /* ignore */ }
+  const actor = combatant.actor ?? tokenDoc.actor ?? null;
+  if (isNpcPermanentlyRevealed(actor)) return;
+  await tokenDoc.setFlag(FLAG_SCOPE, FLAG_KEY_REVEALED, !isNpcRevealed(actor, tokenDoc));
 }

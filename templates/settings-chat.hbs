@@ -9,6 +9,7 @@
         <span>{{labels.hideForeignName}}</span>
       </label>
       <p class="bsr-hint">{{labels.hideForeignHint}}</p>
+      {{#if dsnActive}}<p class="bsr-hint">{{labels.dsnGhostHint}}</p>{{/if}}
       <div class="bsr-section-label"><i class="fa-solid fa-user-shield"></i> {{labels.gmRolls}}</div>
       <label class="bsr-form-check">
         <input type="checkbox" name="sanitize" {{#if sanitize}}checked{{/if}}>
@@ -28,8 +29,8 @@
       </label>
       <p class="bsr-hint">{{labels.npcMaskHint}}</p>
       <div class="bsr-form-group">
-        <label class="bsr-form-group__label">{{labels.npcReplName}}</label>
-        <input type="text" name="repl" value="{{repl}}" class="bsr-form-group__control">
+        <label class="bsr-form-group__label" for="bsr-chat-npc-replacement">{{labels.npcReplName}}</label>
+        <input type="text" id="bsr-chat-npc-replacement" name="repl" value="{{repl}}" class="bsr-form-group__control">
       </div>
       <p class="bsr-hint">{{labels.npcReplHint}}</p>
     </div>
@@ -37,6 +38,6 @@
 
   <footer class="bsr-footer">
     <button type="button" class="bsr-btn" data-action="cancel">{{labels.cancel}}</button>
-    <button type="submit" class="bsr-btn bsr-btn-primary" data-action="save">{{labels.save}}</button>
+    <button type="submit" class="bsr-btn bsr-btn-primary">{{labels.save}}</button>
   </footer>
 </form>

@@ -1,40 +1,54 @@
-import { BLIND } from "../core/constants.js";
-import { resolveHiddenNpcVisibility } from "../core/policy/roll-visibility.js";
-import { setPendingHiddenNpc, clearPendingHiddenNpc } from "../core/state/pending-hidden-npc.js";
-import { guardedHookOnce } from "../core/state/roll-config-guard.js";
+import { BLIND, MOD } from "../core/constants.js";
+import { readHiddenNpcSpeaker, resolveHiddenNpcVisibility } from "../core/policy/roll-visibility.js";
+import { onRollDialog } from "../core/state/roll-config-guard.js";
 import { dbgWarn } from "../debug/logger.js";
+import { hasHookName, hasRolls } from "../core/policy/roll-classification.js";
+import { setRollConfigSelectHiddenNpcBlind } from "../ui/roll-config-dialog.js";
+import { failClosed, presetRollMode } from "./roll-enforcement.js";
+import { isHtmlElement } from "../ui/windows.js";
 
-function resolveActorFromCfg(cfg: any): any {
+/** The actor itself, or something that belongs to one: the activity of an attack or damage roll, a used item. */
+interface ActorOwned {
+  documentName?: string;
+  actor?: Actor | null;
+}
+
+/** dnd5e `BasicRollProcessConfiguration` of any roll type. */
+interface HiddenNpcRollConfig {
+  subject?: ActorOwned | null;
+}
+
+function resolveActorFromCfg(cfg: HiddenNpcRollConfig): Actor | null {
   const sub = cfg?.subject ?? null;
   if (!sub) return null;
-  if (sub.documentName === "Actor") return sub;
+  if (sub.documentName === "Actor") return sub as Actor;
   if (sub.actor?.documentName === "Actor") return sub.actor;
   return null;
 }
 
 function preselectBlind(root: HTMLElement | null): void {
-  if (!(root instanceof HTMLElement)) return;
+  if (!isHtmlElement(root)) return;
   const sel = root.querySelector('select[name="rollMode"]') as HTMLSelectElement | null;
   if (sel && sel.value !== BLIND) sel.value = BLIND;
 }
 
-function applyHiddenNpcDefault(cfg: any, dialog: any, message: any): void {
+function applyHiddenNpcDefault(cfg: HiddenNpcRollConfig, dialog: RollDialogConfig, message: RollMessageConfig): void {
   const actor = resolveActorFromCfg(cfg);
   const vis = resolveHiddenNpcVisibility(actor);
-  if (!vis.mode) {
-    clearPendingHiddenNpc();
-    return;
-  }
+  if (!vis.mode) return;
 
-  setPendingHiddenNpc();
-  cfg.rollMode = vis.mode;
-  if (message && typeof message === "object") message.rollMode = vis.mode;
-  if (dialog && typeof dialog === "object") {
-    if (!dialog.options) dialog.options = {};
-    if (!dialog.options.default) dialog.options.default = {};
-    dialog.options.default.rollMode = vis.mode;
-  }
-  guardedHookOnce("renderRollConfigurationDialog", (_app: any, el: HTMLElement) => preselectBlind(el ?? _app?.element));
+  presetRollMode(dialog, message, vis.mode);
+  // A GM's roll for a hidden token is forced to Blind GM when its message is created, so the dialog shows that and does
+  // not offer a choice. A player's roll for an own hidden creature is not enforced; Blind GM is only preselected there.
+  if (game.user?.isGM) { onRollDialog(cfg, setRollConfigSelectHiddenNpcBlind); return; }
+  // dnd5e renders the dialog again on every form change. The preselection runs for the first render only, so the
+  // player's own choice stands afterwards.
+  let preselected = false;
+  onRollDialog(cfg, root => {
+    if (preselected) return;
+    preselected = true;
+    preselectBlind(root);
+  });
 }
 
 // ---- Pre-Roll Hooks (loop registration) ----
@@ -48,11 +62,10 @@ const PRE_ROLL_HOOKS: readonly string[] = [
 ];
 
 for (const hook of PRE_ROLL_HOOKS) {
-  Hooks.on(hook, (cfg: any, dialog: any, message: any) => {
+  Hooks.on(hook, (cfg: HiddenNpcRollConfig, dialog: RollDialogConfig, message: RollMessageConfig) => {
     try {
       if (hook === "dnd5e.preRollAbilityCheckV2") {
-        const names = cfg?.hookNames;
-        if (Array.isArray(names) && (names.includes("skill") || names.includes("tool"))) return;
+        if (hasHookName(cfg, "skill", "tool")) return;
       }
       applyHiddenNpcDefault(cfg, dialog, message);
     } catch (e) {
@@ -62,7 +75,7 @@ for (const hook of PRE_ROLL_HOOKS) {
 }
 
 // ==================== Activity / Item Use – Chat Cards ====================
-Hooks.on("dnd5e.preCreateUsageMessage", (activity: any, messageConfig: any) => {
+Hooks.on("dnd5e.preCreateUsageMessage", (activity: ActorOwned, messageConfig: RollMessageConfig) => {
   try {
     const actor = activity?.actor ?? null;
     const vis = resolveHiddenNpcVisibility(actor);
@@ -70,7 +83,7 @@ Hooks.on("dnd5e.preCreateUsageMessage", (activity: any, messageConfig: any) => {
   } catch (e) { dbgWarn("npc-hidden-token-rolls | preCreateUsageMessage", e); }
 });
 
-Hooks.on("dnd5e.preDisplayCard", (item: any, messageConfig: any) => {
+Hooks.on("dnd5e.preDisplayCard", (item: ActorOwned, messageConfig: RollMessageConfig) => {
   try {
     const actor = item?.actor ?? null;
     const vis = resolveHiddenNpcVisibility(actor);
@@ -79,26 +92,32 @@ Hooks.on("dnd5e.preDisplayCard", (item: any, messageConfig: any) => {
 });
 
 // ==================== preCreateChatMessage safety net ====================
-Hooks.on("preCreateChatMessage", (msg: any, data: any) => {
+/** Chat text the GM typed (in character, out of character, emote) carries a chat style and no roll; cards and rolls do not. */
+function isTypedChatText(msg: ChatMessage, data: unknown): boolean {
+  if (hasRolls(msg, data)) return false;
+  const styles = CONST.CHAT_MESSAGE_STYLES;
+  return msg?.style === styles.IC || msg?.style === styles.OOC || msg?.style === styles.EMOTE;
+}
+
+Hooks.on("preCreateChatMessage", (msg: ChatMessage, data: unknown) => {
+  let guarded = false;
   try {
     if (!game.user?.isGM) return;
-    if (msg.blind) return;
-
-    const speaker = msg?.speaker ?? {};
-    const sceneId: string | null = speaker.scene ?? null;
-    const tokenId: string | null = speaker.token ?? null;
-    if (!sceneId || !tokenId) return;
-
-    let tokenDoc: any = null;
-    try { tokenDoc = fromUuidSync(`Scene.${sceneId}.Token.${tokenId}`); } catch { return; }
-    if (!tokenDoc?.hidden) return;
-
-    const actor = tokenDoc?.actor ?? null;
-    if (!actor || actor.type === "character") return;
+    // Typed text follows the chat mode the GM chose; only rolls and cards of the hidden token are forced to Blind GM.
+    if (!msg.blind && isTypedChatText(msg, data)) return;
+    // From here on an error leaves open whether the token is hidden, so the message goes to the GMs only.
+    guarded = true;
+    if (!readHiddenNpcSpeaker(msg?.speaker)) return;
+    // A message that is blind already only needs the flag chat visibility and the dice read.
+    if (msg.blind) {
+      if (!msg.flags?.[MOD]?.bsrBlind) msg.updateSource({ [`flags.${MOD}.bsrBlind`]: true });
+      return;
+    }
 
     const gmIds: string[] = ChatMessage.getWhisperRecipients("GM").map((u: User) => u.id);
-    msg.updateSource({ blind: true, whisper: gmIds });
+    msg.updateSource({ blind: true, whisper: gmIds, [`flags.${MOD}.bsrBlind`]: true });
   } catch (e) {
-    dbgWarn("npc-hidden-token-rolls | preCreateChatMessage", e);
+    if (guarded) failClosed(msg, "npc-hidden-token-rolls | preCreateChatMessage", e);
+    else dbgWarn("npc-hidden-token-rolls | preCreateChatMessage", e);
   }
 });

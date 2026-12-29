@@ -1,8 +1,10 @@
 import { MOD } from "../constants.js";
-import { shouldHideForeignSecrets } from "./chat-privacy.js";
+import { shouldHideForeignSecrets, hidesPublicGmRollDetails, isGmUser, sanitizesPublicGmRolls } from "./chat-privacy.js";
+import { isHiddenNpcSpeaker } from "./roll-visibility.js";
 
 export interface DsnAudience {
-  mode: "blind" | "private" | "whisper" | "hidden";
+  /** `gmPublic`: a public GM roll while roll details are stripped for players; everyone gets the dice, players without faces. */
+  mode: "blind" | "private" | "whisper" | "hidden" | "gmPublic";
   authorId: string;
   recipients: string[];
   revealedToRoller: boolean;
@@ -22,15 +24,6 @@ function gmIds(): string[] {
   return ChatMessage.getWhisperRecipients("GM").map(user => user.id);
 }
 
-function hiddenNpc(speaker: unknown): boolean {
-  const source = dsnRecord(speaker);
-  if (!source.scene || !source.token) return false;
-  try {
-    const token = fromUuidSync(`Scene.${source.scene}.Token.${source.token}`) as TokenDocument | null;
-    return token?.hidden === true && !!token.actor && token.actor.type !== "character";
-  } catch { return false; }
-}
-
 export function getDsnAudience(message: unknown): DsnAudience | null {
   const source = dsnRecord(message);
   const flags = dsnRecord(dsnRecord(source.flags)[MOD]);
@@ -38,17 +31,26 @@ export function getDsnAudience(message: unknown): DsnAudience | null {
   const authorId = userId(source.author) || game.user?.id || "";
   const revealedToRoller = flags.revealedToRoller === true;
   if (source.blind || flags.bsrBlind) {
-    return { mode: hiddenNpc(source.speaker) ? "hidden" : "blind", authorId, recipients: recipients.length ? recipients : gmIds(), revealedToRoller };
+    return { mode: isHiddenNpcSpeaker(source.speaker) ? "hidden" : "blind", authorId, recipients: recipients.length ? recipients : gmIds(), revealedToRoller };
   }
   if (flags.bsrPrivate) return { mode: "private", authorId, recipients: gmIds(), revealedToRoller };
   if (recipients.length) return { mode: "whisper", authorId, recipients, revealedToRoller };
-  return null;
+  return getPublicGmAudience(authorId);
+}
+
+/** The audience of a public roll by this author, when it is a GM and `bsrSanitizePublicGm` is on; otherwise `null`. */
+export function getPublicGmAudience(author: unknown): DsnAudience | null {
+  const authorId = userId(author) || game.user?.id || "";
+  if (!sanitizesPublicGmRolls() || !isGmUser(game.users?.get?.(authorId))) return null;
+  return { mode: "gmPublic", authorId, recipients: [], revealedToRoller: false };
 }
 
 export function getDsnDisplay(audience: DsnAudience): DsnDisplay {
   const viewer = game.user;
   if (!viewer) return "none";
   const author = viewer.id === audience.authorId;
+  // The dice of a public GM roll reveal the natural result; whoever gets the card without details gets them without faces.
+  if (audience.mode === "gmPublic") return hidesPublicGmRollDetails() ? "ghost" : "real";
   if (audience.mode === "hidden") return viewer.isGM && audience.recipients.includes(viewer.id) ? "real" : "none";
   if (audience.mode === "blind") {
     if (viewer.isGM && audience.recipients.includes(viewer.id)) return "real";
@@ -59,6 +61,7 @@ export function getDsnDisplay(audience: DsnAudience): DsnDisplay {
 }
 
 export function getDsnRecipients(audience: DsnAudience, ghost: boolean): string[] {
+  if (audience.mode === "gmPublic") return [];   // not restricted: callers leave the recipients of a public roll alone
   const recipients = audience.mode === "hidden" || audience.mode === "blind"
     ? audience.recipients.filter(id => game.users.get(id)?.isGM) : audience.recipients;
   const includeAuthor = audience.mode !== "hidden"
@@ -69,7 +72,7 @@ export function getDsnRecipients(audience: DsnAudience, ghost: boolean): string[
 export function readDsnAudience(roll: unknown, author: unknown): DsnAudience | null {
   const options = dsnRecord(dsnRecord(roll).options);
   const saved = dsnRecord(dsnRecord(options[MOD]).dsn);
-  if (["blind", "private", "whisper", "hidden"].includes(String(saved.mode)) && typeof saved.authorId === "string"
+  if (["blind", "private", "whisper", "hidden", "gmPublic"].includes(String(saved.mode)) && typeof saved.authorId === "string"
     && Array.isArray(saved.recipients) && saved.recipients.every(id => typeof id === "string")) {
     return { mode: saved.mode as DsnAudience["mode"], authorId: saved.authorId,
       recipients: saved.recipients, revealedToRoller: saved.revealedToRoller === true };
@@ -86,7 +89,9 @@ export function readDsnAudience(roll: unknown, author: unknown): DsnAudience | n
 export function setDsnRollMode(roll: unknown, mode: string): void {
   const options = dsnRecord(dsnRecord(roll).options);
   options.rollMode = mode;
-  const audience = getDsnAudience({ author: game.user, blind: mode === "blind",
-    flags: { [MOD]: { bsrPrivate: mode === "gm" } } });
+  // A GM's Private GM roll is an ordinary whisper to the GMs. Only a player's is BSR-private, with ghost dice for others.
+  const gmWhisper = mode === "gm" && game.user?.isGM === true;
+  const audience = getDsnAudience({ author: game.user, blind: mode === "blind", whisper: gmWhisper ? gmIds() : [],
+    flags: { [MOD]: { bsrPrivate: mode === "gm" && !gmWhisper } } });
   if (audience) options[MOD] = { ...dsnRecord(options[MOD]), dsn: audience };
 }

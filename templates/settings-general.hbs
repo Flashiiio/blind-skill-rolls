@@ -5,8 +5,8 @@
     </div>
     <div class="bsr-card__body">
       <div class="bsr-form-group">
-        <label class="bsr-form-group__label">{{labels.themeName}}</label>
-        <select name="bsrTheme" class="bsr-form-group__control">
+        <label class="bsr-form-group__label" for="bsr-general-theme">{{labels.themeName}}</label>
+        <select id="bsr-general-theme" name="bsrTheme" class="bsr-form-group__control">
           <option value="light" {{#if themeLight}}selected{{/if}}>{{labels.themeLight}}</option>
           <option value="dark" {{#if themeDark}}selected{{/if}}>{{labels.themeDark}}</option>
         </select>
@@ -26,26 +26,26 @@
       </label>
       <p class="bsr-hint">{{labels.customColorsHint}}</p>
       <div class="bsr-form-group">
-        <label class="bsr-form-group__label">{{labels.blindColorName}}</label>
+        <label class="bsr-form-group__label" id="bsr-general-blind-color-label" for="bsr-general-blind-color">{{labels.blindColorName}}</label>
         <div class="bsr-form-group__control bsr-color-control">
           <div class="bsr-alpha-color">
-            <input type="color" name="blindCardColorRgb" value="{{blindCardColorRgb}}">
-            <input type="range" class="bsr-alpha-slider" name="blindCardColorAlpha" min="0" max="255" value="{{blindCardColorAlpha}}">
-            <output class="bsr-alpha-value">{{blindCardColorAlphaLabel}}</output>
+            <input type="color" id="bsr-general-blind-color" name="blindCardColorRgb" value="{{blindCardColorRgb}}">
+            <input type="range" class="bsr-alpha-slider" id="bsr-general-blind-alpha" name="blindCardColorAlpha" min="0" max="255" value="{{blindCardColorAlpha}}" aria-label="{{labels.blindColorName}}: {{labels.opacity}}" aria-valuetext="{{blindCardColorAlphaLabel}}">
+            <output class="bsr-alpha-value" for="bsr-general-blind-alpha">{{blindCardColorAlphaLabel}}</output>
           </div>
-          <button type="button" class="bsr-btn bsr-btn-sm" data-action="resetBlindColor" title="{{labels.resetColor}}"><i class="fa-solid fa-rotate-left"></i></button>
+          <button type="button" class="bsr-btn bsr-btn-sm" data-action="resetBlindColor" title="{{labels.resetColor}}" aria-label="{{labels.resetColor}}"><i class="fa-solid fa-rotate-left"></i></button>
         </div>
       </div>
       <p class="bsr-hint">{{labels.blindColorHint}}</p>
       <div class="bsr-form-group">
-        <label class="bsr-form-group__label">{{labels.privateColorName}}</label>
+        <label class="bsr-form-group__label" id="bsr-general-private-color-label" for="bsr-general-private-color">{{labels.privateColorName}}</label>
         <div class="bsr-form-group__control bsr-color-control">
           <div class="bsr-alpha-color">
-            <input type="color" name="privateCardColorRgb" value="{{privateCardColorRgb}}">
-            <input type="range" class="bsr-alpha-slider" name="privateCardColorAlpha" min="0" max="255" value="{{privateCardColorAlpha}}">
-            <output class="bsr-alpha-value">{{privateCardColorAlphaLabel}}</output>
+            <input type="color" id="bsr-general-private-color" name="privateCardColorRgb" value="{{privateCardColorRgb}}">
+            <input type="range" class="bsr-alpha-slider" id="bsr-general-private-alpha" name="privateCardColorAlpha" min="0" max="255" value="{{privateCardColorAlpha}}" aria-label="{{labels.privateColorName}}: {{labels.opacity}}" aria-valuetext="{{privateCardColorAlphaLabel}}">
+            <output class="bsr-alpha-value" for="bsr-general-private-alpha">{{privateCardColorAlphaLabel}}</output>
           </div>
-          <button type="button" class="bsr-btn bsr-btn-sm" data-action="resetPrivateColor" title="{{labels.resetColor}}"><i class="fa-solid fa-rotate-left"></i></button>
+          <button type="button" class="bsr-btn bsr-btn-sm" data-action="resetPrivateColor" title="{{labels.resetColor}}" aria-label="{{labels.resetColor}}"><i class="fa-solid fa-rotate-left"></i></button>
         </div>
       </div>
       <p class="bsr-hint">{{labels.privateColorHint}}</p>
@@ -54,6 +54,6 @@
 
   <footer class="bsr-footer">
     <button type="button" class="bsr-btn" data-action="cancel">{{labels.cancel}}</button>
-    <button type="submit" class="bsr-btn bsr-btn-primary" data-action="save">{{labels.save}}</button>
+    <button type="submit" class="bsr-btn bsr-btn-primary">{{labels.save}}</button>
   </footer>
 </form>

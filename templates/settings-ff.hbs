@@ -6,6 +6,7 @@
       <span class="bsr-card__title"><i class="fa-solid fa-user-shield"></i> {{labels.gmLegend}}</span>
     </div>
     <div class="bsr-card__body">
+      <p class="bsr-hint">{{labels.gmHint}}</p>
       {{#each gmEntries}}
         <label class="bsr-form-check">
           <input type="checkbox" name="{{key}}" {{#if checked}}checked{{/if}}>
@@ -20,6 +21,7 @@
       <span class="bsr-card__title"><i class="fa-solid fa-user"></i> {{labels.playerLegend}}</span>
     </div>
     <div class="bsr-card__body">
+      <p class="bsr-hint">{{labels.playerHint}}</p>
       {{#each playerEntries}}
         <label class="bsr-form-check">
           <input type="checkbox" name="{{key}}" {{#if checked}}checked{{/if}}>
@@ -31,6 +33,6 @@
 
   <footer class="bsr-footer">
     <button type="button" class="bsr-btn" data-action="cancel">{{labels.cancel}}</button>
-    <button type="submit" class="bsr-btn bsr-btn-primary" data-action="save">{{labels.save}}</button>
+    <button type="submit" class="bsr-btn bsr-btn-primary">{{labels.save}}</button>
   </footer>
 </form>

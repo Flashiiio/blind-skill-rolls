@@ -1,17 +1,17 @@
 import { MOD, DEFAULT_BLIND_CARD_COLOR, DEFAULT_PRIVATE_CARD_COLOR } from "../constants.js";
 import { applyThemeToElement } from "../../ui/theme.js";
-import { L, getSetting } from "../../ui/settings-helpers.js";
+import { L, getSetting, assertGmMayOpen, bindSettingsForm, setMany } from "../../ui/settings-helpers.js";
 import { parseHexAlpha, toHexAlpha, alphaToPercent } from "../../ui/color-utils.js";
 import { dbgInfo } from "../../debug/logger.js";
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 class BSRMenuGeneral extends HandlebarsApplicationMixin(ApplicationV2) {
+    _canRender() { assertGmMayOpen(); }
     static DEFAULT_OPTIONS = {
         id: "bsr-general-config",
         classes: ["bsr-general-dialog", "bsr-theme"],
-        window: { title: L("BSR.General.Title", "General"), icon: "fa-solid fa-gear", resizable: true },
+        window: { title: "BSR.General.Title", icon: "fa-solid fa-gear", resizable: true },
         position: { width: 720, height: "auto" },
         actions: {
-            save: BSRMenuGeneral.prototype._onSaveAction,
             cancel: BSRMenuGeneral.prototype._onCancelAction,
             resetBlindColor: BSRMenuGeneral.prototype._onResetBlindColor,
             resetPrivateColor: BSRMenuGeneral.prototype._onResetPrivateColor
@@ -23,97 +23,85 @@ class BSRMenuGeneral extends HandlebarsApplicationMixin(ApplicationV2) {
     async _prepareContext(options) {
         const context = await super._prepareContext(options);
         const theme = getSetting("bsrTheme", "light");
+        // A stored value that is no color shows the default, as the cards do.
+        const blind = parseHexAlpha(getSetting("bsrBlindCardColor", DEFAULT_BLIND_CARD_COLOR), DEFAULT_BLIND_CARD_COLOR);
+        const priv = parseHexAlpha(getSetting("bsrPrivateCardColor", DEFAULT_PRIVATE_CARD_COLOR), DEFAULT_PRIVATE_CARD_COLOR);
         return {
             ...context,
             themeLight: theme === "light",
             themeDark: theme === "dark",
             customColors: !!getSetting("bsrCustomCardColorsEnabled", false),
-            blindCardColorRgb: parseHexAlpha(getSetting("bsrBlindCardColor", DEFAULT_BLIND_CARD_COLOR)).rgb,
-            blindCardColorAlpha: parseHexAlpha(getSetting("bsrBlindCardColor", DEFAULT_BLIND_CARD_COLOR)).alpha,
-            blindCardColorAlphaLabel: alphaToPercent(parseHexAlpha(getSetting("bsrBlindCardColor", DEFAULT_BLIND_CARD_COLOR)).alpha),
-            privateCardColorRgb: parseHexAlpha(getSetting("bsrPrivateCardColor", DEFAULT_PRIVATE_CARD_COLOR)).rgb,
-            privateCardColorAlpha: parseHexAlpha(getSetting("bsrPrivateCardColor", DEFAULT_PRIVATE_CARD_COLOR)).alpha,
-            privateCardColorAlphaLabel: alphaToPercent(parseHexAlpha(getSetting("bsrPrivateCardColor", DEFAULT_PRIVATE_CARD_COLOR)).alpha),
+            blindCardColorRgb: blind.rgb,
+            blindCardColorAlpha: blind.alpha,
+            blindCardColorAlphaLabel: alphaToPercent(blind.alpha),
+            privateCardColorRgb: priv.rgb,
+            privateCardColorAlpha: priv.alpha,
+            privateCardColorAlphaLabel: alphaToPercent(priv.alpha),
             labels: {
-                appearance: L("BSR.General.Section.Appearance", "Appearance"),
-                themeName: L("BSR.General.Settings.Theme.Name", "Dialog Theme"),
-                themeHint: L("BSR.General.Settings.Theme.Hint", "Choose between a light or dark theme for module dialogs."),
-                themeLight: L("BSR.General.Option.ThemeLight", "Light"),
-                themeDark: L("BSR.General.Option.ThemeDark", "Dark"),
-                cardColors: L("BSR.Chat.Section.CardColors", "Chat Card Colors"),
-                customColorsName: L("BSR.Chat.Settings.CustomCardColors.Name", "Enable custom chat card colors"),
-                customColorsHint: L("BSR.Chat.Settings.CustomCardColors.Hint", "When enabled, applies your chosen background colors to Blind GM Roll and Private GM Roll chat cards. When disabled, the default FoundryVTT styling is used."),
-                blindColorName: L("BSR.Chat.Settings.BlindCardColor.Name", "Blind GM Roll card color"),
-                blindColorHint: L("BSR.Chat.Settings.BlindCardColor.Hint", "Background color for Blind GM Roll chat cards."),
-                privateColorName: L("BSR.Chat.Settings.PrivateCardColor.Name", "Private GM Roll card color"),
-                privateColorHint: L("BSR.Chat.Settings.PrivateCardColor.Hint", "Background color for Private GM Roll chat cards."),
-                resetColor: L("BSR.Common.Button.ResetColor", "Reset to default"),
-                cancel: L("BSR.Common.Button.Cancel", "Cancel"),
-                save: L("BSR.Common.Button.Save", "Save")
+                appearance: L("BSR.General.Section.Appearance"),
+                themeName: L("BSR.General.Settings.Theme.Name"),
+                themeHint: L("BSR.General.Settings.Theme.Hint"),
+                themeLight: L("BSR.General.Option.ThemeLight"),
+                themeDark: L("BSR.General.Option.ThemeDark"),
+                cardColors: L("BSR.General.Section.CardColors"),
+                customColorsName: L("BSR.General.Settings.CustomCardColors.Name"),
+                customColorsHint: L("BSR.General.Settings.CustomCardColors.Hint"),
+                blindColorName: L("BSR.General.Settings.BlindCardColor.Name"),
+                blindColorHint: L("BSR.General.Settings.BlindCardColor.Hint"),
+                privateColorName: L("BSR.General.Settings.PrivateCardColor.Name"),
+                privateColorHint: L("BSR.General.Settings.PrivateCardColor.Hint"),
+                resetColor: L("BSR.Common.Button.ResetColor"),
+                opacity: L("BSR.Common.Label.Opacity"),
+                cancel: L("BSR.Common.Button.Cancel"),
+                save: L("BSR.Common.Button.Save")
             }
         };
     }
     _onRender(context, options) {
         super._onRender(context, options);
         applyThemeToElement(this.element);
-        const form = this.element.querySelector("form");
-        if (form)
-            form.addEventListener("submit", (ev) => { ev.preventDefault(); this.#onSave(ev); });
+        bindSettingsForm(this, "general-settings", data => {
+            const fd = data;
+            const blind = parseHexAlpha(DEFAULT_BLIND_CARD_COLOR), priv = parseHexAlpha(DEFAULT_PRIVATE_CARD_COLOR);
+            return setMany([
+                ["bsrTheme", String(fd.bsrTheme ?? "light")],
+                ["bsrCustomCardColorsEnabled", !!fd.customColors],
+                ["bsrBlindCardColor", toHexAlpha(fd.blindCardColorRgb || blind.rgb, fd.blindCardColorAlpha ?? blind.alpha)],
+                ["bsrPrivateCardColor", toHexAlpha(fd.privateCardColorRgb || priv.rgb, fd.privateCardColorAlpha ?? priv.alpha)]
+            ]);
+        });
         for (const slider of this.element.querySelectorAll(".bsr-alpha-slider")) {
-            slider.addEventListener("input", () => {
-                const output = slider.parentElement?.querySelector(".bsr-alpha-value");
-                if (output)
-                    output.textContent = alphaToPercent(Number(slider.value));
-            });
+            slider.addEventListener("input", () => this.#showAlpha(slider));
         }
     }
-    async #onSave(event) {
-        const target = event.target;
-        const form = target?.tagName === "FORM"
-            ? target
-            : target?.closest?.("form")
-                ?? event.target?.form;
-        if (!form)
-            return;
-        const fd = new foundry.applications.ux.FormDataExtended(form).object;
-        await game.settings.set(MOD, "bsrTheme", String(fd.bsrTheme ?? "light"));
-        await game.settings.set(MOD, "bsrCustomCardColorsEnabled", !!fd.customColors);
-        await game.settings.set(MOD, "bsrBlindCardColor", toHexAlpha(fd.blindCardColorRgb || parseHexAlpha(DEFAULT_BLIND_CARD_COLOR).rgb, fd.blindCardColorAlpha ?? parseHexAlpha(DEFAULT_BLIND_CARD_COLOR).alpha));
-        await game.settings.set(MOD, "bsrPrivateCardColor", toHexAlpha(fd.privateCardColorRgb || parseHexAlpha(DEFAULT_PRIVATE_CARD_COLOR).rgb, fd.privateCardColorAlpha ?? parseHexAlpha(DEFAULT_PRIVATE_CARD_COLOR).alpha));
-        this.close();
+    #showAlpha(slider) {
+        const label = alphaToPercent(Number(slider.value));
+        const output = slider.parentElement?.querySelector(".bsr-alpha-value");
+        if (output)
+            output.textContent = label;
+        slider.setAttribute("aria-valuetext", label);
     }
-    async _onSaveAction() { await this.#onSave({ target: { form: this.element.querySelector("form"), closest: () => this.element.querySelector("form") } }); }
-    async _onCancelAction() { this.close(); }
-    _onResetBlindColor() {
-        const { rgb, alpha } = parseHexAlpha(DEFAULT_BLIND_CARD_COLOR);
-        const colorInput = this.element.querySelector('input[name="blindCardColorRgb"]');
-        const slider = this.element.querySelector('input[name="blindCardColorAlpha"]');
-        const output = slider?.parentElement?.querySelector(".bsr-alpha-value");
+    /** Puts one card color of the form back to its default; nothing is stored before the form is saved. */
+    #resetColor(field, defaultColor) {
+        const { rgb, alpha } = parseHexAlpha(defaultColor);
+        const colorInput = this.element.querySelector(`input[name="${field}Rgb"]`);
+        const slider = this.element.querySelector(`input[name="${field}Alpha"]`);
         if (colorInput)
             colorInput.value = rgb;
-        if (slider)
+        if (slider) {
             slider.value = String(alpha);
-        if (output)
-            output.textContent = alphaToPercent(alpha);
+            this.#showAlpha(slider);
+        }
     }
-    _onResetPrivateColor() {
-        const { rgb, alpha } = parseHexAlpha(DEFAULT_PRIVATE_CARD_COLOR);
-        const colorInput = this.element.querySelector('input[name="privateCardColorRgb"]');
-        const slider = this.element.querySelector('input[name="privateCardColorAlpha"]');
-        const output = slider?.parentElement?.querySelector(".bsr-alpha-value");
-        if (colorInput)
-            colorInput.value = rgb;
-        if (slider)
-            slider.value = String(alpha);
-        if (output)
-            output.textContent = alphaToPercent(alpha);
-    }
+    _onCancelAction() { void this.close(); }
+    _onResetBlindColor() { this.#resetColor("blindCardColor", DEFAULT_BLIND_CARD_COLOR); }
+    _onResetPrivateColor() { this.#resetColor("privateCardColor", DEFAULT_PRIVATE_CARD_COLOR); }
 }
 Hooks.once("init", () => {
     game.settings.registerMenu(MOD, "menuGeneral", {
         name: "BSR.General.Title",
         label: "BSR.General.Button.Open",
-        hint: "BSR.General.Description",
+        hint: "BSR.General.Note.MenuHint",
         icon: "fa-solid fa-gear",
         type: BSRMenuGeneral,
         restricted: true

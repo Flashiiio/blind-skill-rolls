@@ -5,12 +5,12 @@
 
 interface FoundryDocument {
   readonly id: string;
+  readonly uuid: string;
   readonly documentName: string;
   readonly parent: FoundryDocument | null;
   readonly flags: Record<string, Record<string, unknown>>;
   getFlag(scope: string, key: string): unknown;
   setFlag(scope: string, key: string, value: unknown): Promise<void>;
-  unsetFlag(scope: string, key: string): Promise<void>;
   update(data: Record<string, unknown>, context?: Record<string, unknown>): Promise<this>;
 }
 
@@ -20,13 +20,8 @@ interface FoundryDocument {
 
 interface FoundryCollection<T> {
   get(id: string): T | undefined;
-  filter(predicate: (item: T) => boolean): T[];
-  map<U>(fn: (item: T) => U): U[];
-  find(predicate: (item: T) => boolean): T | undefined;
   values(): IterableIterator<T>;
-  entries(): IterableIterator<[string, T]>;
   forEach(fn: (item: T) => void): void;
-  readonly size: number;
 }
 
 // =====================================================================
@@ -34,10 +29,13 @@ interface FoundryCollection<T> {
 // =====================================================================
 
 interface User extends FoundryDocument {
-  readonly name: string;
   readonly isGM: boolean;
   readonly isActiveGM: boolean;
   readonly role: number;
+  readonly active: boolean;
+  readonly name: string;
+  /** Whether the user holds a permission from "Configure Permissions", e.g. `SETTINGS_MODIFY`. */
+  can(permission: string): boolean;
 }
 
 interface Actor extends FoundryDocument {
@@ -45,7 +43,9 @@ interface Actor extends FoundryDocument {
   readonly type: "character" | "npc" | string;
   readonly token: TokenDocument | null;
   readonly isToken: boolean;
-  readonly baseActor: Actor | null;
+  /** No member of Foundry v14 actors (`baseActor` belongs to the token document); only read as a fallback. */
+  readonly baseActor?: Actor | null;
+  readonly isOwner: boolean;
 }
 
 interface TokenDocument extends FoundryDocument {
@@ -61,31 +61,54 @@ interface Speaker {
   alias?: string | null;
 }
 
-interface ChatMessageRollOptions {
-  rollMode?: string;
+/** Where BSR looks for the skill or ability of a roll when the message does not name it. */
+interface ChatMessageRollDetails {
   skillId?: string;
   skill?: string;
-  [key: string]: unknown;
+  abilityId?: string;
+  ability?: string;
+  context?: { ability?: string };
 }
 
 interface ChatMessageRoll {
-  readonly options: ChatMessageRollOptions;
-  readonly data: Record<string, unknown>;
+  readonly options: ChatMessageRollDetails;
+  readonly data: ChatMessageRollDetails;
 }
 
 interface ChatMessage extends FoundryDocument {
   readonly author: User | null;
-  readonly actor: Actor | null;
+  /** No member of Foundry v14 or dnd5e 6 messages (the getter is `speakerActor`); only read as a fallback. */
+  readonly actor?: Actor | null;
+  readonly speakerActor: Actor | null;
   readonly blind: boolean;
   readonly whisper: string[];
   readonly rolls: ChatMessageRoll[];
+  readonly isRoll: boolean;
+  /** Whether the current user may see the content: false for a roll that is blind or whispered to others. */
+  readonly isContentVisible: boolean;
+  /** One of `CONST.CHAT_MESSAGE_STYLES`. */
+  readonly style: number;
   readonly flavor: string;
   readonly speaker: Speaker;
+  readonly apps?: Record<string, { render?: () => unknown }>;
+  readonly _stats?: { modifiedTime?: number | null };
   updateSource(data: Record<string, unknown>): void;
+  /** dnd5e `ChatMessage5e`: the actor and token the card belongs to. */
+  getAssociatedActor?(): Actor | null | undefined;
+  getAssociatedToken?(): TokenDocument | null | undefined;
+}
+
+/** The raw creation data `preCreateChatMessage` receives next to the document. */
+interface ChatMessageCreateData {
+  author?: string | User | null;
+  speaker?: Speaker | null;
 }
 
 declare class ChatMessageClass {
   static getWhisperRecipients(name: string): User[];
+  /** The speaker a message of this actor gets: its controlled token, else its token on the viewed scene. */
+  static getSpeaker(options?: { actor?: Actor | null; token?: TokenDocument | null; alias?: string }): Speaker;
+  static updateDocuments(updates: Record<string, unknown>[], operation?: Record<string, unknown>): Promise<unknown>;
 }
 
 interface Scene extends FoundryDocument {
@@ -115,11 +138,9 @@ interface SettingConfig {
   hint?: string;
   scope?: "client" | "world";
   config?: boolean;
-  restricted?: boolean;
   type?: typeof String | typeof Number | typeof Boolean | typeof Object | typeof Array;
   choices?: Record<string, string>;
   default?: unknown;
-  range?: { min: number; max: number; step: number };
   onChange?: (value: unknown) => void;
 
   readonly namespace?: string;
@@ -142,6 +163,7 @@ interface ClientSettings {
   set(namespace: string, key: string, value: unknown): Promise<unknown>;
 
   readonly settings: Map<string, SettingConfig>;
+  readonly storage: { get(scope: "world"): WorldSettingsCollection | undefined };
 }
 
 // =====================================================================
@@ -161,7 +183,8 @@ interface Localization {
 
 interface FoundrySocket {
   emit(eventName: string, data?: unknown): void;
-  on(eventName: string, callback: (...args: unknown[]) => void): void;
+  /** As with hooks, a listener declares the payload it expects; what arrives is whatever a client sent. */
+  on(eventName: string, callback: (...args: any[]) => void): void;
 }
 
 // =====================================================================
@@ -170,7 +193,6 @@ interface FoundrySocket {
 
 interface Notifications {
   info(message: string, options?: Record<string, unknown>): void;
-  warn(message: string, options?: Record<string, unknown>): void;
   error(message: string, options?: Record<string, unknown>): void;
 }
 
@@ -185,21 +207,6 @@ interface FoundryModule {
   readonly active: boolean;
   readonly compatibility: { verified?: string; minimum?: string; maximum?: string } | null;
   api?: Record<string, unknown>;
-}
-
-// =====================================================================
-//  Dice So Nice (Dice3D)
-// =====================================================================
-
-interface Dice3D {
-  show(
-    data: Record<string, unknown>,
-    user?: User | null,
-    synchronize?: boolean,
-    users?: string[] | null,
-    blind?: boolean
-  ): Promise<boolean>;
-  [key: string]: unknown;
 }
 
 // =====================================================================
@@ -221,7 +228,28 @@ interface CombatDock {
 
 interface ChatSidebar {
   readonly element: HTMLElement | null;
+  readonly rendered?: boolean;
+  /** The popped-out instance of the chat log, if any. It loads its message batches independently of the sidebar log. */
+  readonly popout?: ChatSidebar | null;
+  render(): Promise<unknown>;
   updateMessage?(message: ChatMessage): Promise<void>;
+}
+
+interface SettingDocument {
+  readonly id: string;
+  readonly key: string;
+  readonly value: unknown;
+  /** Set for user-scoped settings only. */
+  readonly user?: string | null;
+  readonly _stats?: { modifiedTime?: number | null };
+  delete(): Promise<unknown>;
+}
+
+/** `game.settings.storage.get("world")`: the Setting documents stored in the world database. */
+interface WorldSettingsCollection {
+  /** The first stored document with this full key (`<namespace>.<key>`); Foundry resolves a setting through it. */
+  getSetting(key: string, user?: string | null): SettingDocument | undefined;
+  filter(predicate: (setting: SettingDocument) => boolean): SettingDocument[];
 }
 
 // =====================================================================
@@ -233,21 +261,17 @@ interface CombatTrackerUI {
 }
 
 // =====================================================================
-//  Application
-// =====================================================================
-
-interface ApplicationInstance {
-  readonly element: HTMLElement | null;
-  readonly constructor: { name: string };
-}
-
-// =====================================================================
 //  game
 // =====================================================================
 
 interface Game {
   readonly user: User | null;
-  readonly users: FoundryCollection<User>;
+  readonly users: FoundryCollection<User> & {
+    /** The one active GM user Foundry designates for work that must run on a single client. */
+    readonly activeGM: User | null;
+    /** The one user Foundry designates among those matching the condition (highest role, then id). */
+    getDesignatedUser(condition: (user: User) => boolean): User | null;
+  };
   readonly settings: ClientSettings;
   readonly i18n: Localization;
   readonly modules: FoundryCollection<FoundryModule>;
@@ -255,10 +279,9 @@ interface Game {
   readonly actors: FoundryCollection<Actor>;
   readonly combat: Combat | null;
   readonly system: { readonly id: string; readonly title: string; readonly version: string };
-  readonly world: { readonly id: string; readonly title: string };
+  readonly world: { readonly id: string; readonly title: string } | undefined;
   readonly version: string;
   readonly socket: FoundrySocket | null;
-  readonly dice3d: Dice3D | null;
   readonly build?: string | null;
   readonly release?: Record<string, unknown> | null;
 }
@@ -275,8 +298,6 @@ interface HooksAPI {
   on(hook: string, callback: HookCallback): number;
   once(hook: string, callback: HookCallback): number;
   off(hook: string, idOrCallback: number | HookCallback): void;
-  callAll(hook: string, ...args: unknown[]): boolean;
-  call(hook: string, ...args: unknown[]): boolean;
 }
 
 declare const Hooks: HooksAPI;
@@ -299,12 +320,6 @@ interface FoundryCONST {
     readonly IC: 2;
     readonly EMOTE: 3;
   };
-  readonly DICE_ROLL_MODES: {
-    readonly PUBLIC: "publicroll";
-    readonly PRIVATE: "gmroll";
-    readonly BLIND: "blindroll";
-    readonly SELF: "selfroll";
-  };
 }
 
 declare const CONST: FoundryCONST;
@@ -315,14 +330,10 @@ declare const CONST: FoundryCONST;
 
 interface DND5ESkillEntry {
   readonly label: string;
-  readonly ability: string;
-  readonly fullKey?: string;
 }
 
 interface DND5EAbilityEntry {
   readonly label: string;
-  readonly abbreviation?: string;
-  readonly fullKey?: string;
 }
 
 interface DND5EConfig {
@@ -333,6 +344,8 @@ interface DND5EConfig {
 
 interface FoundryCONFIG {
   readonly DND5E: DND5EConfig;
+  /** Paths of the core interface sounds; `dice` is the sound Foundry plays for a roll. */
+  readonly sounds?: { dice?: string };
   combatTrackerDock?: {
     CombatantPortrait?: new (...args: unknown[]) => unknown;
   };
@@ -340,6 +353,46 @@ interface FoundryCONFIG {
 }
 
 declare const CONFIG: FoundryCONFIG;
+
+// =====================================================================
+//  dnd5e roll workflow (arguments of the roll hooks)
+// =====================================================================
+
+/**
+ * dnd5e `BasicRollProcessConfiguration` of a skill, ability-check, or saving-throw roll, whose subject is the actor.
+ * dnd5e 6.1.2 itself takes the roll mode from the message configuration; `rollMode` and `dialog` are only written by BSR.
+ */
+interface RollProcessConfig {
+  subject?: Actor | null;
+  rollMode?: string;
+  dialog?: { rollMode?: string } | null;
+}
+
+/** dnd5e `BasicRollDialogConfiguration`: `options.default.rollMode` preselects the roll mode in the dialog. */
+interface RollDialogConfig {
+  options?: { default?: { rollMode?: string } };
+}
+
+/** dnd5e message configuration of a roll or of an activity or item card: `rollMode` is the mode the message is created with. */
+interface RollMessageConfig {
+  rollMode?: string;
+}
+
+// =====================================================================
+//  Context menus
+// =====================================================================
+
+/** An entry of `foundry.applications.ux.ContextMenu`, as collected by the `get*ContextOptions` hooks. */
+interface ContextMenuEntry {
+  label?: string;
+  /** Predecessor of `label`, still accepted by Foundry v14. */
+  name?: string;
+  icon?: string;
+  visible?: boolean | ((target: HTMLElement) => boolean);
+  /** Predecessor of `visible`, still accepted by Foundry v14. */
+  condition?: (target: HTMLElement) => boolean;
+  onClick?: (event: Event, target: HTMLElement) => unknown;
+}
 
 // =====================================================================
 //  ui
@@ -350,7 +403,6 @@ interface FoundryUI {
   readonly chat: ChatSidebar | null;
   readonly combat: CombatTrackerUI | null;
   readonly combatDock: CombatDock | null;
-  readonly windows: Record<number, ApplicationInstance>;
 }
 
 declare const ui: FoundryUI;
@@ -386,7 +438,8 @@ interface ApplicationV2Options {
   classes?: string[];
   window?: { title?: string; icon?: string; resizable?: boolean };
   position?: { width?: number | "auto"; height?: number | "auto" };
-  actions?: Record<string, (...args: unknown[]) => void | Promise<void>>;
+  /** `data-action` handlers; Foundry calls them with the application as `this`. */
+  actions?: Record<string, (event: Event, target: HTMLElement) => void | Promise<void>>;
   [key: string]: unknown;
 }
 
@@ -408,10 +461,6 @@ declare class ApplicationV2Base {
 
 type HandlebarsApplicationMixinReturn = typeof ApplicationV2Base;
 
-interface FormDataExtendedInstance {
-  readonly object: Record<string, unknown>;
-}
-
 declare namespace foundry {
   namespace applications {
     namespace api {
@@ -420,8 +469,12 @@ declare namespace foundry {
         base: T
       ): T & HandlebarsApplicationMixinReturn;
     }
+    /** Manager of detached application windows (Foundry 14); its queries cover the main window too. */
+    const detached: {
+      querySelectorAll(selector: string): Element[];
+    } | undefined;
     namespace ux {
-      class FormDataExtended implements FormDataExtendedInstance {
+      class FormDataExtended {
         constructor(form: HTMLFormElement, options?: Record<string, unknown>);
         readonly object: Record<string, unknown>;
       }
@@ -430,46 +483,12 @@ declare namespace foundry {
 
   namespace audio {
     class AudioHelper {
-      static play(data: { src: string; volume?: number; loop?: boolean } | string, options?: Record<string, unknown>): Promise<Sound | null>;
+      static play(data: { src: string; volume?: number; loop?: boolean } | string, socketOptions?: boolean | Record<string, unknown>): Promise<Sound | null>;
     }
 
     class Sound {
       readonly src: string;
-      readonly path: string;
       play(options?: Record<string, unknown>): unknown;
     }
   }
 }
-
-// =====================================================================
-//  Howler.js globals
-// =====================================================================
-
-declare class Howl {
-  readonly _src: string | string[];
-  play(spriteOrId?: string | number): number;
-}
-
-declare class HowlerGlobal {
-  _muted: boolean;
-  mute(muted: boolean): this;
-}
-
-declare const Howler: HowlerGlobal;
-
-// =====================================================================
-//  Window augmentation
-// =====================================================================
-
-interface Window {
-  __BSR_TS_PASSIVE_V3__?: boolean;
-}
-
-declare var Howl: {
-  new (...args: any[]): Howl;
-  prototype: Howl;
-} | undefined;
-
-declare var Howler: HowlerGlobal | undefined;
-
-declare var __BSR_TS_PASSIVE_V3__: boolean | undefined;

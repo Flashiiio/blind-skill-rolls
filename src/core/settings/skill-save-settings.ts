@@ -1,77 +1,87 @@
-import { MOD } from "../constants.js";
+import { MOD, skillSettingKey } from "../constants.js";
+import { readSkillEntry } from "../policy/skill-policy.js";
 import { applyThemeToElement } from "../../ui/theme.js";
-import { L, setMany, getSetting } from "../../ui/settings-helpers.js";
+import { L, setMany, getSetting, assertGmMayOpen, bindSettingsForm } from "../../ui/settings-helpers.js";
 import { dbgWarn } from "../../debug/logger.js";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
+const DEFAULT_BLIND_SKILLS: readonly string[] = ["dec", "ins", "itm", "inv", "prc", "per"];
+
 Hooks.once("init", () => {
   game.settings.register(MOD, "enabled", {
-    name:  L("BSR.Skills.Settings.Enabled.Name", "Enable Blind Skill Rolls"),
-    scope: "world", config: false, restricted: true, type: Boolean, default: true
+    name:  "BSR.Skills.Settings.Enabled.Name",
+    scope: "world", config: false, type: Boolean, default: true
   });
   game.settings.register(MOD, "blindRollersChat", {
-    name:  L("BSR.Skills.Settings.HideFromRoller.Name", "Hide blind skill rolls from the roller"),
-    hint:  L("BSR.Skills.Settings.HideFromRoller.Hint", "When enabled, players cannot see their own blind skill roll messages in chat."),
+    name:  "BSR.Skills.Settings.HideFromRoller.Name",
+    hint:  "BSR.Skills.Settings.HideFromRoller.Hint",
     scope: "world", config: false, type: Boolean, default: true
   });
   game.settings.register(MOD, "abilityChecksEnabled", {
-    name:  L("BSR.AbilityChecks.Settings.Enabled.Name", "Enable Blind Ability Checks"),
-    scope: "world", config: false, restricted: true, type: Boolean, default: false
+    name:  "BSR.AbilityChecks.Settings.Enabled.Name",
+    scope: "world", config: false, type: Boolean, default: false
   });
   game.settings.register(MOD, "blindRollersAbilityChat", {
-    name:  L("BSR.AbilityChecks.Settings.HideFromRoller.Name", "Hide blind ability check rolls from the roller"),
-    hint:  L("BSR.AbilityChecks.Settings.HideFromRoller.Hint", "When enabled, players cannot see their own blind ability check messages in chat."),
+    name:  "BSR.AbilityChecks.Settings.HideFromRoller.Name",
+    hint:  "BSR.AbilityChecks.Settings.HideFromRoller.Hint",
     scope: "world", config: false, type: Boolean, default: true
   });
   game.settings.register(MOD, "savesEnabled", {
-    name:  L("BSR.Saves.Settings.Enabled.Name", "Enable Blind Saving Throws"),
-    scope: "world", config: false, restricted: true, type: Boolean, default: false
+    name:  "BSR.Saves.Settings.Enabled.Name",
+    scope: "world", config: false, type: Boolean, default: false
   });
   game.settings.register(MOD, "blindRollersSaveChat", {
-    name:  L("BSR.Saves.Settings.HideFromRoller.Name", "Hide blind saving throw rolls from the roller"),
-    hint:  L("BSR.Saves.Settings.HideFromRoller.Hint", "When enabled, players cannot see their own blind saving throw messages in chat."),
+    name:  "BSR.Saves.Settings.HideFromRoller.Name",
+    hint:  "BSR.Saves.Settings.HideFromRoller.Hint",
     scope: "world", config: false, type: Boolean, default: true
   });
+  // dnd5e fills `CONFIG.DND5E` in its own `init` hook, which runs before a module's.
+  registerEntrySettings();
 });
+// Another module may add skills or abilities to `CONFIG.DND5E` after `init`; those get their settings here.
+Hooks.once("setup", registerEntrySettings);
+Hooks.once("ready", registerEntrySettings);
 
-function registerSkillSettings(): boolean {
-  try {
-    const skills = CONFIG?.DND5E?.skills; if (!skills) return false;
-    const defaults = ["dec","ins","itm","inv","prc","per"];
-    for (const [key, skill] of Object.entries(skills)) {
-      game.settings.register(MOD, key, { name: skill.label || key.toUpperCase(), scope: "world", config: false, type: Boolean, default: defaults.includes(key) });
-      game.settings.register(MOD, key + "_private", { name: (skill.label || key.toUpperCase()) + " (Private)", scope: "world", config: false, type: Boolean, default: false });
-    }
-    return true;
-  } catch (e) { dbgWarn("Failed to register skill settings:", e); return false; }
+/**
+ * Registers the Blind and Private setting of every skill and ability that is known now and has none yet. Also called
+ * when the menu opens.
+ */
+function registerEntrySettings(): void {
+  registerSkillSettings();
+  registerAbilityCheckSettings();
+  registerSaveSettings();
 }
 
-function registerSaveSettings(): boolean {
-  try {
-    const abilities = CONFIG?.DND5E?.abilities; if (!abilities) return false;
-    for (const [key, ability] of Object.entries(abilities)) {
-      game.settings.register(MOD, "save_" + key, { name: (ability.label || key.toUpperCase()) + " Save", scope: "world", config: false, type: Boolean, default: false });
-      game.settings.register(MOD, "save_" + key + "_private", { name: (ability.label || key.toUpperCase()) + " Save (Private)", scope: "world", config: false, type: Boolean, default: false });
-    }
-    return true;
-  } catch (e) { dbgWarn("Failed to register save settings:", e); return false; }
+function registerPair(key: string, label: string, blindDefault: boolean): void {
+  if (game.settings.settings.has(`${MOD}.${key}`)) return;
+  game.settings.register(MOD, key, { name: label, scope: "world", config: false, type: Boolean, default: blindDefault });
+  game.settings.register(MOD, key + "_private", { name: `${label} (Private)`, scope: "world", config: false, type: Boolean, default: false });
 }
 
-function registerAbilityCheckSettings(): boolean {
+function registerSkillSettings(): void {
   try {
-    const abilities = CONFIG?.DND5E?.abilities; if (!abilities) return false;
-    for (const [key, ability] of Object.entries(abilities)) {
-      game.settings.register(MOD, "ability_" + key, { name: (ability.label || key.toUpperCase()) + " Check", scope: "world", config: false, type: Boolean, default: false });
-      game.settings.register(MOD, "ability_" + key + "_private", { name: (ability.label || key.toUpperCase()) + " Check (Private)", scope: "world", config: false, type: Boolean, default: false });
+    for (const [key, skill] of Object.entries(CONFIG?.DND5E?.skills ?? {})) {
+      registerPair(skillSettingKey(key), skill.label || key.toUpperCase(), DEFAULT_BLIND_SKILLS.includes(key));
     }
-    return true;
-  } catch (e) { dbgWarn("Failed to register ability check settings:", e); return false; }
+  } catch (e) { dbgWarn("Failed to register skill settings:", e); }
 }
 
-if (!registerSkillSettings()) Hooks.once("ready", registerSkillSettings);
-if (!registerAbilityCheckSettings()) Hooks.once("ready", registerAbilityCheckSettings);
-if (!registerSaveSettings())  Hooks.once("ready", registerSaveSettings);
+function registerSaveSettings(): void {
+  try {
+    for (const [key, ability] of Object.entries(CONFIG?.DND5E?.abilities ?? {})) {
+      registerPair("save_" + key, (ability.label || key.toUpperCase()) + " Save", false);
+    }
+  } catch (e) { dbgWarn("Failed to register save settings:", e); }
+}
+
+function registerAbilityCheckSettings(): void {
+  try {
+    for (const [key, ability] of Object.entries(CONFIG?.DND5E?.abilities ?? {})) {
+      registerPair("ability_" + key, (ability.label || key.toUpperCase()) + " Check", false);
+    }
+  } catch (e) { dbgWarn("Failed to register ability check settings:", e); }
+}
 
 interface GridEntry {
   key: string;
@@ -86,6 +96,8 @@ interface GridRow {
 }
 
 function buildGridRows(entries: GridEntry[]): GridRow[] {
+  // Blind wins when both values are stored, as in the roll policy; otherwise each checkbox would lock the other one.
+  for (const entry of entries) if (entry.blind) entry.private = false;
   const half = Math.ceil(entries.length / 2);
   const left = entries.slice(0, half), right = entries.slice(half);
   const rows: GridRow[] = [];
@@ -95,22 +107,55 @@ function buildGridRows(entries: GridEntry[]): GridRow[] {
   return rows;
 }
 
+// The three grids of the menu (skills, ability checks, saving throws) share their markup: one Blind and one
+// Private checkbox per entry, marked with `data-<kind>="<id>"` and `data-mode`.
+type GridKind = "skill" | "ability" | "save";
+type GridMode = "blind" | "private";
+
+const GRID_KINDS: readonly GridKind[] = ["skill", "ability", "save"];
+const GRID_SWITCH: Record<GridKind, string> = { skill: "enabled", ability: "abilityChecksEnabled", save: "savesEnabled" };
+const GRID_SETTING_KEY: Record<GridKind, (id: string) => string> = {
+  skill: skillSettingKey,
+  ability: id => `ability_${id}`,
+  save: id => `save_${id}`
+};
+
+function gridInputs(form: HTMLFormElement, kind: GridKind, mode?: GridMode): HTMLInputElement[] {
+  const modeSelector = mode ? `[data-mode="${mode}"]` : "[data-mode]";
+  return Array.from(form.querySelectorAll<HTMLInputElement>(`input[type="checkbox"][data-${kind}]${modeSelector}`));
+}
+
+function gridInput(form: HTMLFormElement, kind: GridKind, id: string, mode: GridMode): HTMLInputElement | null {
+  return form.querySelector<HTMLInputElement>(`input[type="checkbox"][data-${kind}="${id}"][data-mode="${mode}"]`);
+}
+
+/** Sets the Blind box of every entry and clears its Private box, which stays locked while Blind is checked. */
+function setGrid(form: HTMLFormElement, kind: GridKind, blindChecked: (id: string) => boolean): void {
+  for (const blind of gridInputs(form, kind, "blind")) {
+    const id = blind.dataset[kind]!;
+    blind.checked = blindChecked(id);
+    blind.disabled = false;
+    const priv = gridInput(form, kind, id, "private");
+    if (priv) { priv.checked = false; priv.disabled = blind.checked; }
+  }
+}
+
 class BSRMenuSkills extends HandlebarsApplicationMixin(ApplicationV2) {
+  _canRender(): void { assertGmMayOpen(); }
   static DEFAULT_OPTIONS = {
     id: "bsr-skills-config",
     classes: ["bsr-skills-dialog", "bsr-theme"],
     window: { title: "BSR.Skills.Title", icon: "fa-solid fa-sliders", resizable: true },
     position: { width: 640, height: "auto" as const },
     actions: {
-      all:       (BSRMenuSkills.prototype as any)._onAllAction,
-      none:      (BSRMenuSkills.prototype as any)._onNoneAction,
-      defaults:  (BSRMenuSkills.prototype as any)._onDefaultsAction,
-      allAbilities:  (BSRMenuSkills.prototype as any)._onAllAbilitiesAction,
-      noneAbilities: (BSRMenuSkills.prototype as any)._onNoneAbilitiesAction,
-      allSaves:  (BSRMenuSkills.prototype as any)._onAllSavesAction,
-      noneSaves: (BSRMenuSkills.prototype as any)._onNoneSavesAction,
-      save:      (BSRMenuSkills.prototype as any)._onSaveAction,
-      cancel:    (BSRMenuSkills.prototype as any)._onCancelAction
+      all:       BSRMenuSkills.prototype._onAllAction,
+      none:      BSRMenuSkills.prototype._onNoneAction,
+      defaults:  BSRMenuSkills.prototype._onDefaultsAction,
+      allAbilities:  BSRMenuSkills.prototype._onAllAbilitiesAction,
+      noneAbilities: BSRMenuSkills.prototype._onNoneAbilitiesAction,
+      allSaves:  BSRMenuSkills.prototype._onAllSavesAction,
+      noneSaves: BSRMenuSkills.prototype._onNoneSavesAction,
+      cancel:    BSRMenuSkills.prototype._onCancelAction
     }
   };
 
@@ -120,12 +165,13 @@ class BSRMenuSkills extends HandlebarsApplicationMixin(ApplicationV2) {
 
   async _prepareContext(options: Record<string, unknown>): Promise<Record<string, unknown>> {
     const context = await super._prepareContext(options);
+    registerEntrySettings();
     const skills  = CONFIG?.DND5E?.skills ?? {};
     const entries: GridEntry[] = Object.entries(skills)
       .map(([k, v]) => ({
-        key: k, label: v.label,
-        blind: !!getSetting<boolean>(k, false),
-        private: !!getSetting<boolean>(k + "_private", false)
+        key: k, label: v.label || k.toUpperCase(),
+        blind: readSkillEntry(k, "blind"),
+        private: readSkillEntry(k, "private")
       }))
       .sort((a, b) => a.label.localeCompare(b.label, game.i18n.lang || "en"));
 
@@ -158,18 +204,21 @@ class BSRMenuSkills extends HandlebarsApplicationMixin(ApplicationV2) {
       abilityGridRows: buildGridRows(abilityEntries),
       saveGridRows:  buildGridRows(saveEntries),
       labels: {
-        pageIntro:              L("BSR.Skills.Description", "Configure which skill checks, ability checks, and saving throws are forced to Blind GM Roll or Private GM Roll."),
-        enabledName:            L("BSR.Skills.Settings.Enabled.Name", "Enable Blind Skill Rolls"),
-        blindRollersChatName:   L("BSR.Skills.Settings.HideFromRoller.Name", "Hide blind skill rolls from the roller"),
-        skills: L("BSR.Skills.Section.Skills", "Skills"), blind: L("BSR.Common.Label.Blind", "Blind"), private: L("BSR.Common.Label.Private", "Private"),
-        all: L("BSR.Skills.Button.All", "All"), none: L("BSR.Skills.Button.None", "None"), defaults: L("BSR.Skills.Button.Defaults", "Defaults"),
-        cancel: L("BSR.Common.Button.Cancel", "Cancel"), save: L("BSR.Common.Button.Save", "Save"),
-        abilityChecksEnabledName: L("BSR.AbilityChecks.Settings.Enabled.Name", "Enable Blind Ability Checks"),
-        blindRollersAbilityChatName: L("BSR.AbilityChecks.Settings.HideFromRoller.Name", "Hide blind ability check rolls from the roller"),
-        abilityChecks: L("BSR.AbilityChecks.Section.AbilityChecks", "Ability Checks"), allAbilities: L("BSR.AbilityChecks.Button.All", "All"), noneAbilities: L("BSR.AbilityChecks.Button.None", "None"),
-        savesEnabledName:       L("BSR.Saves.Settings.Enabled.Name", "Enable Blind Saving Throws"),
-        blindRollersSaveChatName: L("BSR.Saves.Settings.HideFromRoller.Name", "Hide blind saving throw rolls from the roller"),
-        saves: L("BSR.Saves.Section.Saves", "Saving Throws"), allSaves: L("BSR.Saves.Button.All", "All"), noneSaves: L("BSR.Saves.Button.None", "None")
+        pageIntro:              L("BSR.Skills.Description"),
+        enabledName:            L("BSR.Skills.Settings.Enabled.Name"),
+        blindRollersChatName:   L("BSR.Skills.Settings.HideFromRoller.Name"),
+        blindRollersChatHint:   L("BSR.Skills.Settings.HideFromRoller.Hint"),
+        skills: L("BSR.Skills.Section.Skills"), blind: L("BSR.Common.Label.Blind"), private: L("BSR.Common.Label.Private"),
+        all: L("BSR.Skills.Button.All"), none: L("BSR.Skills.Button.None"), defaults: L("BSR.Skills.Button.Defaults"),
+        cancel: L("BSR.Common.Button.Cancel"), save: L("BSR.Common.Button.Save"),
+        abilityChecksEnabledName: L("BSR.AbilityChecks.Settings.Enabled.Name"),
+        blindRollersAbilityChatName: L("BSR.AbilityChecks.Settings.HideFromRoller.Name"),
+        blindRollersAbilityChatHint: L("BSR.AbilityChecks.Settings.HideFromRoller.Hint"),
+        abilityChecks: L("BSR.AbilityChecks.Section.AbilityChecks"), allAbilities: L("BSR.AbilityChecks.Button.All"), noneAbilities: L("BSR.AbilityChecks.Button.None"),
+        savesEnabledName:       L("BSR.Saves.Settings.Enabled.Name"),
+        blindRollersSaveChatName: L("BSR.Saves.Settings.HideFromRoller.Name"),
+        blindRollersSaveChatHint: L("BSR.Saves.Settings.HideFromRoller.Hint"),
+        saves: L("BSR.Saves.Section.Saves"), allSaves: L("BSR.Saves.Button.All"), noneSaves: L("BSR.Saves.Button.None")
       }
     };
   }
@@ -178,63 +227,54 @@ class BSRMenuSkills extends HandlebarsApplicationMixin(ApplicationV2) {
     super._onRender(context, options);
     applyThemeToElement(this.element);
     const form = this.element.querySelector("form"); if (!form) return;
-    form.addEventListener("submit", (ev: Event) => { ev.preventDefault(); this.#onSave(ev); });
-    form.querySelectorAll('input[data-skill][data-mode]').forEach((input) => {
-      (input as HTMLInputElement).addEventListener("change", () => {
-        const el = input as HTMLInputElement;
-        const opp = form.querySelector(`input[data-skill="${el.dataset.skill}"][data-mode="${el.dataset.mode === "blind" ? "private" : "blind"}"]`) as HTMLInputElement | null;
-        if (opp) { if (el.checked) { opp.checked = false; opp.disabled = true; } else { opp.disabled = false; } }
-      });
-    });
-    form.querySelectorAll('input[data-save][data-mode]').forEach((input) => {
-      (input as HTMLInputElement).addEventListener("change", () => {
-        const el = input as HTMLInputElement;
-        const opp = form.querySelector(`input[data-save="${el.dataset.save}"][data-mode="${el.dataset.mode === "blind" ? "private" : "blind"}"]`) as HTMLInputElement | null;
-        if (opp) { if (el.checked) { opp.checked = false; opp.disabled = true; } else { opp.disabled = false; } }
-      });
-    });
-    form.querySelectorAll('input[data-ability][data-mode]').forEach((input) => {
-      (input as HTMLInputElement).addEventListener("change", () => {
-        const el = input as HTMLInputElement;
-        const opp = form.querySelector(`input[data-ability="${el.dataset.ability}"][data-mode="${el.dataset.mode === "blind" ? "private" : "blind"}"]`) as HTMLInputElement | null;
-        if (opp) { if (el.checked) { opp.checked = false; opp.disabled = true; } else { opp.disabled = false; } }
-      });
-    });
+    bindSettingsForm(this, "skill-save-settings", (fd, saved) => this.#save(fd, saved));
+    for (const kind of GRID_KINDS) {
+      for (const input of gridInputs(form, kind)) {
+        input.addEventListener("change", () => {
+          const opposite = gridInput(form, kind, input.dataset[kind]!, input.dataset.mode === "blind" ? "private" : "blind");
+          if (!opposite) return;
+          if (input.checked) { opposite.checked = false; opposite.disabled = true; }
+          else opposite.disabled = false;
+        });
+      }
+    }
   }
 
-  async #onSave(event: Event | { target: { form: HTMLFormElement | null; closest: (sel: string) => HTMLFormElement | null } }): Promise<void> {
-    const target = (event as Event).target as HTMLElement | null;
-    const form = (target as HTMLFormElement)?.tagName === "FORM"
-      ? target as HTMLFormElement
-      : (target as HTMLElement)?.closest?.("form") as HTMLFormElement | null
-        ?? ((event as any).target?.form as HTMLFormElement | null);
-    if (!form) return;
-    const fd: Record<string, any> = new foundry.applications.ux.FormDataExtended(form).object;
-    const pairs: [string, unknown][] = [["enabled", !!fd.enabled]];
-    form.querySelectorAll('input[type="checkbox"][data-skill][data-mode="blind"]').forEach((i) => pairs.push([(i as HTMLInputElement).dataset.skill!, (i as HTMLInputElement).checked]));
-    form.querySelectorAll('input[type="checkbox"][data-skill][data-mode="private"]').forEach((i) => pairs.push([(i as HTMLInputElement).dataset.skill! + "_private", (i as HTMLInputElement).checked]));
-    pairs.push(["abilityChecksEnabled", !!fd.abilityChecksEnabled]);
-    form.querySelectorAll('input[type="checkbox"][data-ability][data-mode="blind"]').forEach((i) => pairs.push(["ability_" + (i as HTMLInputElement).dataset.ability!, (i as HTMLInputElement).checked]));
-    form.querySelectorAll('input[type="checkbox"][data-ability][data-mode="private"]').forEach((i) => pairs.push(["ability_" + (i as HTMLInputElement).dataset.ability! + "_private", (i as HTMLInputElement).checked]));
-    pairs.push(["savesEnabled", !!fd.savesEnabled]);
-    form.querySelectorAll('input[type="checkbox"][data-save][data-mode="blind"]').forEach((i) => pairs.push(["save_" + (i as HTMLInputElement).dataset.save!, (i as HTMLInputElement).checked]));
-    form.querySelectorAll('input[type="checkbox"][data-save][data-mode="private"]').forEach((i) => pairs.push(["save_" + (i as HTMLInputElement).dataset.save! + "_private", (i as HTMLInputElement).checked]));
-    await setMany(pairs);
-    await game.settings.set(MOD, "blindRollersChat", !!fd.blindRollersChat);
-    await game.settings.set(MOD, "blindRollersAbilityChat", !!fd.blindRollersAbilityChat);
-    await game.settings.set(MOD, "blindRollersSaveChat", !!fd.blindRollersSaveChat);
-    this.close();
+  async #save(fd: Record<string, unknown>, form: HTMLFormElement): Promise<void> {
+    const switches: [string, unknown][] = GRID_KINDS.map(kind => [GRID_SWITCH[kind], !!fd[GRID_SWITCH[kind]]]);
+    const entries: [string, unknown][] = [];
+    for (const kind of GRID_KINDS) {
+      const blind = gridInputs(form, kind, "blind");
+      const blindIds = new Set(blind.filter(input => input.checked).map(input => input.dataset[kind]!));
+      for (const input of blind) entries.push([GRID_SETTING_KEY[kind](input.dataset[kind]!), input.checked]);
+      // Blind and Private exclude each other; a checked Blind box always wins.
+      for (const input of gridInputs(form, kind, "private")) {
+        const id = input.dataset[kind]!;
+        entries.push([GRID_SETTING_KEY[kind](id) + "_private", input.checked && !blindIds.has(id)]);
+      }
+    }
+    // A group that is switched off goes off first and one that is switched on comes on last, so its entries are
+    // never in force half written.
+    await setMany(switches.filter(([, on]) => !on));
+    await setMany(entries);
+    await setMany(switches.filter(([, on]) => on));
+    await setMany([
+      ["blindRollersChat", !!fd.blindRollersChat],
+      ["blindRollersAbilityChat", !!fd.blindRollersAbilityChat],
+      ["blindRollersSaveChat", !!fd.blindRollersSaveChat]
+    ]);
   }
 
-  async _onAllAction(): Promise<void>       { const f = this.element.querySelector("form")!; f.querySelectorAll('input[data-skill][data-mode="blind"]').forEach((i) => { const el = i as HTMLInputElement; el.checked = true; el.disabled = false; const p = f.querySelector(`input[data-skill="${el.dataset.skill}"][data-mode="private"]`) as HTMLInputElement | null; if (p) { p.checked = false; p.disabled = true; } }); }
-  async _onNoneAction(): Promise<void>      { const f = this.element.querySelector("form")!; f.querySelectorAll('input[data-skill][data-mode]').forEach((i) => { const el = i as HTMLInputElement; el.checked = false; el.disabled = false; }); }
-  async _onDefaultsAction(): Promise<void>  { const f = this.element.querySelector("form")!; const defs = new Set(["dec","ins","itm","inv","prc","per"]); f.querySelectorAll('input[data-skill][data-mode="blind"]').forEach((i) => { const el = i as HTMLInputElement; el.checked = defs.has(el.dataset.skill!); el.disabled = false; const p = f.querySelector(`input[data-skill="${el.dataset.skill}"][data-mode="private"]`) as HTMLInputElement | null; if (p) { p.checked = false; p.disabled = el.checked; } }); }
-  async _onAllAbilitiesAction(): Promise<void>  { const f = this.element.querySelector("form")!; f.querySelectorAll('input[data-ability][data-mode="blind"]').forEach((i) => { const el = i as HTMLInputElement; el.checked = true; el.disabled = false; const p = f.querySelector(`input[data-ability="${el.dataset.ability}"][data-mode="private"]`) as HTMLInputElement | null; if (p) { p.checked = false; p.disabled = true; } }); }
-  async _onNoneAbilitiesAction(): Promise<void> { const f = this.element.querySelector("form")!; f.querySelectorAll('input[data-ability][data-mode]').forEach((i) => { const el = i as HTMLInputElement; el.checked = false; el.disabled = false; }); }
-  async _onAllSavesAction(): Promise<void>  { const f = this.element.querySelector("form")!; f.querySelectorAll('input[data-save][data-mode="blind"]').forEach((i) => { const el = i as HTMLInputElement; el.checked = true; el.disabled = false; const p = f.querySelector(`input[data-save="${el.dataset.save}"][data-mode="private"]`) as HTMLInputElement | null; if (p) { p.checked = false; p.disabled = true; } }); }
-  async _onNoneSavesAction(): Promise<void> { const f = this.element.querySelector("form")!; f.querySelectorAll('input[data-save][data-mode]').forEach((i) => { const el = i as HTMLInputElement; el.checked = false; el.disabled = false; }); }
-  async _onSaveAction(): Promise<void>      { await this.#onSave({ target: { form: this.element.querySelector("form"), closest: () => this.element.querySelector("form") } }); }
-  async _onCancelAction(): Promise<void>    { this.close(); }
+  #form(): HTMLFormElement { return this.element.querySelector("form")!; }
+
+  _onAllAction(): void           { setGrid(this.#form(), "skill", () => true); }
+  _onNoneAction(): void          { setGrid(this.#form(), "skill", () => false); }
+  _onDefaultsAction(): void      { setGrid(this.#form(), "skill", id => DEFAULT_BLIND_SKILLS.includes(id)); }
+  _onAllAbilitiesAction(): void  { setGrid(this.#form(), "ability", () => true); }
+  _onNoneAbilitiesAction(): void { setGrid(this.#form(), "ability", () => false); }
+  _onAllSavesAction(): void      { setGrid(this.#form(), "save", () => true); }
+  _onNoneSavesAction(): void     { setGrid(this.#form(), "save", () => false); }
+  _onCancelAction(): void        { void this.close(); }
 }
 
 Hooks.once("init", () => {

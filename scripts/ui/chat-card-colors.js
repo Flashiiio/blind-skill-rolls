@@ -1,5 +1,9 @@
 import { MOD, DEFAULT_BLIND_CARD_COLOR, DEFAULT_PRIVATE_CARD_COLOR } from "../core/constants.js";
-const STYLE_ID = "bsr-chat-card-colors";
+import { isHexColor } from "./color-utils.js";
+import { onEveryDocument } from "./windows.js";
+const ENABLED_CLASS = "bsr-card-colors";
+const BLIND_VARIABLE = "--bsr-blind-card-color";
+const PRIVATE_VARIABLE = "--bsr-private-card-color";
 function isEnabled() {
     try {
         return !!game.settings.get(MOD, "bsrCustomCardColorsEnabled");
@@ -8,42 +12,40 @@ function isEnabled() {
         return false;
     }
 }
+/** The stored color, or the default when the stored text is not `#rrggbb` / `#rrggbbaa`. */
 function getColor(key, fallback) {
     try {
-        return game.settings.get(MOD, key) || fallback;
+        const stored = String(game.settings.get(MOD, key) ?? "").trim();
+        return isHexColor(stored) ? stored : fallback;
     }
     catch {
         return fallback;
     }
 }
+const styledDocuments = new Set();
+/** Publishes the chosen colors as CSS variables; the rules that use them are in style.css. */
 function applyCardColorStyle() {
-    const el = document.getElementById(STYLE_ID);
-    if (!isEnabled()) {
-        if (el)
-            el.textContent = "";
-        return;
+    const enabled = isEnabled();
+    for (const doc of styledDocuments) {
+        // A detached window that was closed has no view any more.
+        if (!doc.defaultView || !doc.body) {
+            styledDocuments.delete(doc);
+            continue;
+        }
+        doc.body.classList.toggle(ENABLED_CLASS, enabled);
+        const root = doc.documentElement.style;
+        if (!enabled) {
+            root.removeProperty(BLIND_VARIABLE);
+            root.removeProperty(PRIVATE_VARIABLE);
+            continue;
+        }
+        root.setProperty(BLIND_VARIABLE, getColor("bsrBlindCardColor", DEFAULT_BLIND_CARD_COLOR));
+        root.setProperty(PRIVATE_VARIABLE, getColor("bsrPrivateCardColor", DEFAULT_PRIVATE_CARD_COLOR));
     }
-    const blind = getColor("bsrBlindCardColor", DEFAULT_BLIND_CARD_COLOR);
-    const private_ = getColor("bsrPrivateCardColor", DEFAULT_PRIVATE_CARD_COLOR);
-    let styleEl = el;
-    if (!styleEl) {
-        styleEl = document.createElement("style");
-        styleEl.id = STYLE_ID;
-        document.head.appendChild(styleEl);
-    }
-    styleEl.textContent = `
-    .chat-message.whisper { background-color: ${private_} !important; background-image: none !important; }
-    .chat-message.blind   { background-color: ${blind}   !important; background-image: none !important; }
-    .chat-message.whisper::before,
-    .chat-message.blind::before {
-      background: none !important;
-      mix-blend-mode: normal !important;
-      filter: none !important;
-    }
-  `.trim();
 }
 Hooks.once("ready", () => {
-    applyCardColorStyle();
+    // Chat cards also show in detached windows (Foundry 14), which have a document of their own.
+    onEveryDocument(doc => { styledDocuments.add(doc); applyCardColorStyle(); });
 });
 Hooks.on("clientSettingChanged", (key) => {
     if (key === `${MOD}.bsrCustomCardColorsEnabled` ||

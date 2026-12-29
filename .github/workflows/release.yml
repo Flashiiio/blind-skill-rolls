@@ -6,15 +6,32 @@ on:
 permissions:
   contents: write
 
+# One release at a time per repository: the release step removes its own unfinished draft
+# of the same tag, so a second run must wait. A running release is never cancelled.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
 
     steps:
+      - name: Check repository and branch
+        shell: bash
+        run: |
+          if [ "${GITHUB_REPOSITORY}" != "Flashiiio/blind-skill-rolls" ] || [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error title=Wrong repository or branch::Releases are only built from the branch main of Flashiiio/blind-skill-rolls. This run was started from ${GITHUB_REF} in ${GITHUB_REPOSITORY}."
+            exit 1
+          fi
+
       - name: Repository auschecken
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          # No later step runs a git command that needs the token; the release is created through the API.
+          persist-credentials: false
 
       - name: Version aus module.json lesen
         shell: bash
@@ -24,13 +41,18 @@ jobs:
           python3 - <<'PY'
           import json
           import os
+          import re
+          import sys
 
           with open("module.json", "r", encoding="utf-8") as f:
               data = json.load(f)
 
-          version = str(data.get("version", "")).strip()
-          if not version:
-              raise SystemExit("module.json enthält keine gültige 'version'.")
+          # The version is written to GITHUB_ENV and becomes part of the tag and the download URL,
+          # so only plain MAJOR.MINOR.PATCH is accepted: no whitespace, no line breaks, no suffix.
+          version = data.get("version")
+          if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+              print(f"::error title=Invalid version in module.json::'version' must look like 1.2.3, found {version!r}.")
+              sys.exit(1)
 
           env_file = os.environ["GITHUB_ENV"]
           with open(env_file, "a", encoding="utf-8") as env:
@@ -50,8 +72,6 @@ jobs:
       - name: Prüfen, ob module.json zu Version und Download-URL passt
         shell: bash
         run: |
-          EXPECTED_DOWNLOAD="https://github.com/${GITHUB_REPOSITORY}/releases/download/${VERSION_TAG}/blind-skill-rolls.zip"
-
           python3 - <<'PY'
           import json
           import os
@@ -67,7 +87,6 @@ jobs:
               print(f"::error title=module.json ist ungültiges JSON::{e}")
               sys.exit(1)
 
-          version = str(data.get("version", "")).strip()
           download = str(data.get("download", "")).strip()
 
           expected_version = os.environ["VERSION_NUMBER"]
@@ -75,9 +94,28 @@ jobs:
 
           failed = False
 
-          if version != expected_version:
-              print(f"::error title=Version stimmt nicht::module.json version='{version}', erwartet='{expected_version}'")
-              failed = True
+          # VERSION_NUMBER was read from module.json, so the files to compare with it are
+          # package.json and package-lock.json.
+          try:
+              with open("package.json", "r", encoding="utf-8") as f:
+                  package = json.load(f)
+              with open("package-lock.json", "r", encoding="utf-8") as f:
+                  lock = json.load(f)
+          except (OSError, json.JSONDecodeError) as e:
+              print(f"::error title=package.json oder package-lock.json nicht lesbar::{e}")
+              sys.exit(1)
+
+          versions = {
+              "package.json": package.get("version"),
+              "package-lock.json": lock.get("version"),
+              'package-lock.json packages[""]': lock.get("packages", {}).get("", {}).get("version"),
+          }
+
+          for source, found in versions.items():
+              if found != expected_version:
+                  print("::error title=Version stimmt nicht::"
+                        f"{source} version='{found}' | module.json version='{expected_version}'")
+                  failed = True
 
           if download != expected_download:
               print("::error title=Download-URL stimmt nicht::"
@@ -87,10 +125,124 @@ jobs:
           if failed:
               sys.exit(1)
 
-          print("module.json passt zu Version und Download-URL.")
+          print("module.json, package.json und package-lock.json haben dieselbe Version, die Download-URL passt.")
           PY
         env:
           EXPECTED_DOWNLOAD: https://github.com/${{ github.repository }}/releases/download/${{ env.VERSION_TAG }}/blind-skill-rolls.zip
+
+      - name: Check CHANGELOG.md for the released version
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import datetime
+          import os
+          import re
+          import sys
+
+          version = os.environ["VERSION_NUMBER"]
+
+          try:
+              with open("CHANGELOG.md", "r", encoding="utf-8-sig") as f:
+                  lines = [line.rstrip() for line in f.read().splitlines()]
+          except (OSError, UnicodeDecodeError) as e:
+              print(f"::error title=CHANGELOG.md not readable::{e}")
+              sys.exit(1)
+
+          failed = False
+
+          # The released version needs its own section with a release date: ## [1.2.3] - YYYY-MM-DD
+          prefix = f"## [{version}]"
+          sections = [line for line in lines if line == prefix or line.startswith(prefix + " ")]
+          if len(sections) != 1:
+              print("::error title=CHANGELOG.md has no section for this version::"
+                    f"Expected exactly one heading '{prefix} - YYYY-MM-DD', found {len(sections)}.")
+              failed = True
+          else:
+              match = re.fullmatch(re.escape(prefix) + r" - ([0-9]{4}-[0-9]{2}-[0-9]{2})", sections[0])
+              try:
+                  if match is None:
+                      raise ValueError("no date")
+                  datetime.date.fromisoformat(match.group(1))
+              except ValueError:
+                  print("::error title=CHANGELOG.md section has no valid date::"
+                        f"'{sections[0]}' must read '{prefix} - YYYY-MM-DD' with a real calendar date.")
+                  failed = True
+
+          # Everything that ships belongs to the version section. Entries left under
+          # [Unreleased] would be released without appearing under the version.
+          leftover = []
+          inside = False
+          for number, line in enumerate(lines, start=1):
+              if line.startswith("## "):
+                  inside = line.lower() == "## [unreleased]"
+              elif inside and line:
+                  leftover.append(number)
+          if leftover:
+              print("::error title=CHANGELOG.md still has unreleased entries::"
+                    f"{len(leftover)} non-empty lines stand under '## [Unreleased]' (first: line {leftover[0]}). "
+                    f"Move them into the section '{prefix} - YYYY-MM-DD' before releasing.")
+              failed = True
+
+          if failed:
+              sys.exit(1)
+
+          print(f"CHANGELOG.md has the section '{sections[0]}' and nothing under [Unreleased].")
+          PY
+
+      - name: Check that relative imports in src end in .js
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          # Foundry loads scripts/ in the browser without a bundler and the compiler copies import
+          # paths unchanged. A relative import without ".js" compiles, but the browser cannot load it.
+          pattern = re.compile(r'''\b(?:from|import)\s*\(?\s*(["'])(\.{1,2}(?:/[^"'\n]*)?)\1''')
+
+          files = sorted(pathlib.Path("src").rglob("*.ts"))
+          if not files:
+              print("::error title=No TypeScript sources found::src contains no .ts files.")
+              sys.exit(1)
+
+          checked = 0
+          failed = False
+          for path in files:
+              text = path.read_text(encoding="utf-8")
+              for match in pattern.finditer(text):
+                  checked += 1
+                  specifier = match.group(2)
+                  if not specifier.endswith(".js"):
+                      line = text.count("\n", 0, match.start(2)) + 1
+                      print(f"::error file={path.as_posix()},line={line},title=Relative import without .js::"
+                            f"'{specifier}' must end in '.js'.")
+                      failed = True
+
+          if failed:
+              sys.exit(1)
+
+          print(f"{checked} relative imports in {len(files)} files end in .js.")
+          PY
+
+      - name: Node.js einrichten
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Prüfen, ob scripts zum Quellcode passt
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          BUILD_DIR="$(mktemp -d)"
+          npx --no-install tsc --outDir "${BUILD_DIR}"
+          if ! diff -r --strip-trailing-cr "${BUILD_DIR}" scripts; then
+            echo "::error title=scripts ist nicht aktuell::scripts/ weicht vom Compiler-Ergebnis ab. Lokal 'npm run build' ausführen und das Ergebnis committen."
+            exit 1
+          fi
+          echo "scripts/ entspricht dem Compiler-Ergebnis."
 
       - name: ZIP bauen
         run: |
@@ -104,60 +256,217 @@ jobs:
             README.md \
             CHANGELOG.md
 
+      - name: Sprachdateien und Manifestpfade im ZIP prüfen
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import posixpath
+          import sys
+          import zipfile
+
+          failed = False
+
+          def error(title, message):
+              global failed
+              print(f"::error title={title}::{message}")
+              failed = True
+
+          def load(archive, path):
+              try:
+                  data = json.loads(archive.read(path).decode("utf-8"))
+              except KeyError:
+                  error("Datei fehlt im ZIP", path)
+                  return None
+              except (UnicodeDecodeError, json.JSONDecodeError) as e:
+                  error("Ungültiges JSON", f"{path}: {e}")
+                  return None
+              if not isinstance(data, dict):
+                  error("Ungültiges JSON", f"{path}: JSON-Objekt erwartet.")
+                  return None
+              return data
+
+          def flatten(value, prefix=""):
+              if isinstance(value, dict):
+                  for key, child in value.items():
+                      yield from flatten(child, f"{prefix}.{key}" if prefix else key)
+              else:
+                  yield prefix, value
+
+          # The archive is what gets installed, so it is checked instead of the working tree.
+          with zipfile.ZipFile("blind-skill-rolls.zip") as archive:
+              names = set(archive.namelist())
+              manifest = load(archive, "module.json") or {}
+
+              languages = [posixpath.normpath(str(entry.get("path", ""))) for entry in manifest.get("languages", [])]
+              referenced = languages + [
+                  posixpath.normpath(str(path))
+                  for field in ("esmodules", "scripts", "styles")
+                  for path in manifest.get(field, [])
+              ]
+              for path in referenced:
+                  if path not in names:
+                      error("Manifestpfad fehlt", f"module.json verweist auf '{path}', die Datei ist nicht im ZIP.")
+
+              lang_files = sorted(name for name in names if name.startswith("lang/") and name.endswith(".json"))
+              keys = {}
+              for name in lang_files:
+                  if name not in languages:
+                      print(f"::warning title=Sprachdatei nicht im Manifest::{name} ist in module.json nicht eingetragen.")
+                  data = load(archive, name)
+                  if data is None:
+                      continue
+                  entries = dict(flatten(data))
+                  invalid = sorted(key for key, text in entries.items() if not isinstance(text, str))
+                  if invalid:
+                      error("Sprachdatei mit Nicht-Text-Werten", f"{name}: {', '.join(invalid)}")
+                  keys[name] = set(entries)
+
+          # lang/en.json is the reference: every language file must have exactly its keys.
+          reference = keys.get("lang/en.json")
+          if reference is None:
+              error("Referenz-Sprachdatei fehlt", "lang/en.json fehlt im ZIP oder ist nicht ladbar.")
+          else:
+              for name, found in keys.items():
+                  missing = sorted(reference - found)
+                  extra = sorted(found - reference)
+                  if missing:
+                      error("Sprachschlüssel fehlen", f"{name} fehlen: {', '.join(missing)}")
+                  if extra:
+                      error("Sprachschlüssel nicht in lang/en.json", f"{name} enthält zusätzlich: {', '.join(extra)}")
+
+          if failed:
+              sys.exit(1)
+
+          print(f"{len(referenced)} Manifestpfade und {len(lang_files)} Sprachdateien geprüft.")
+          PY
+
+      - name: Prüfsummen der Artefakte ausgeben
+        shell: bash
+        run: |
+          set -euo pipefail
+          # SHA256SUMS.txt is uploaded as a release asset: the job summary expires with the logs.
+          sha256sum blind-skill-rolls.zip module.json > SHA256SUMS.txt
+          CHECKSUMS="$(cat SHA256SUMS.txt)"
+          echo "${CHECKSUMS}"
+          {
+            echo "### SHA-256 (${VERSION_TAG})"
+            echo
+            echo '```text'
+            echo "${CHECKSUMS}"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
       - name: Release erstellen und Assets hochladen
-        uses: actions/github-script@v8
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
             const fs = require('fs');
+            const crypto = require('crypto');
+
+            const sha256 = data => crypto.createHash('sha256').update(data).digest('hex');
 
             const zipPath = 'blind-skill-rolls.zip';
             const modulePath = 'module.json';
             const tag = process.env.VERSION_TAG;
             const name = process.env.VERSION_NAME;
 
+            const { owner, repo } = context.repo;
+
+            // Every draft this workflow creates starts with this marker (invisible on the release page).
+            // Only a draft that carries it is removed below; any other draft was prepared by hand.
+            const draftMarker = '<!-- created by the release workflow -->';
+
+            // Ein abgebrochener früherer Lauf kann einen Entwurf hinterlassen. Entwürfe legen noch kein Tag an,
+            // die Tag-Prüfung weiter oben erkennt sie deshalb nicht.
+            const releases = await github.paginate(github.rest.repos.listReleases, { owner, repo, per_page: 100 });
+            const sameTag = releases.filter(r => r.tag_name === tag);
+            // Check all of them before the first one is removed.
+            for (const existing of sameTag) {
+              if (!existing.draft) throw new Error(`Für ${tag} existiert bereits ein veröffentlichtes Release.`);
+              if (!(existing.body ?? '').includes(draftMarker)) {
+                throw new Error(`A draft release for ${tag} already exists and was not created by this workflow (${existing.html_url}). Nothing was changed. Delete that draft or give it another tag, then start the workflow again.`);
+              }
+            }
+            for (const existing of sameTag) {
+              await github.rest.repos.deleteRelease({ owner, repo, release_id: existing.id });
+              core.info(`Unvollständigen Entwurf ${existing.id} für ${tag} entfernt.`);
+            }
+
+            // Zuerst als Entwurf anlegen: veröffentlicht wird erst, wenn ZIP und Manifest vollständig hochgeladen sind.
             const release = await github.rest.repos.createRelease({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
+              owner,
+              repo,
               tag_name: tag,
               target_commitish: context.sha,
               name: name,
-              draft: false,
+              // GitHub puts this text in front of the generated release notes.
+              body: draftMarker,
+              draft: true,
               prerelease: false,
               generate_release_notes: true
             });
 
             const release_id = release.data.id;
+            const assets = [
+              { path: zipPath, name: 'blind-skill-rolls.zip', type: 'application/zip' },
+              { path: modulePath, name: 'module.json', type: 'application/json' },
+              { path: 'SHA256SUMS.txt', name: 'SHA256SUMS.txt', type: 'text/plain' }
+            ];
 
-            const zipData = fs.readFileSync(zipPath);
-            const zipSize = fs.statSync(zipPath).size;
+            for (const asset of assets) {
+              await github.rest.repos.uploadReleaseAsset({
+                owner,
+                repo,
+                release_id,
+                name: asset.name,
+                data: fs.readFileSync(asset.path),
+                headers: {
+                  'content-type': asset.type,
+                  'content-length': fs.statSync(asset.path).size
+                }
+              });
+            }
 
-            await github.rest.repos.uploadReleaseAsset({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              release_id,
-              name: 'blind-skill-rolls.zip',
-              data: zipData,
-              headers: {
-                'content-type': 'application/zip',
-                'content-length': zipSize
+            const stored = await github.rest.repos.getRelease({ owner, repo, release_id });
+            for (const asset of assets) {
+              const uploaded = stored.data.assets.find(a => a.name === asset.name);
+              if (!uploaded || uploaded.state !== 'uploaded' || uploaded.size !== fs.statSync(asset.path).size) {
+                throw new Error(`Asset ${asset.name} fehlt oder ist unvollständig. Der Entwurf bleibt unveröffentlicht.`);
               }
-            });
 
-            const moduleData = fs.readFileSync(modulePath);
-            const moduleSize = fs.statSync(modulePath).size;
-
-            await github.rest.repos.uploadReleaseAsset({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              release_id,
-              name: 'module.json',
-              data: moduleData,
-              headers: {
-                'content-type': 'application/json',
-                'content-length': moduleSize
+              // The size alone does not prove the content. Prefer the digest GitHub stores for the asset;
+              // without one, download the asset and hash it here.
+              const expected = sha256(fs.readFileSync(asset.path));
+              let actual = /^sha256:[0-9a-f]{64}$/i.test(uploaded.digest ?? '') ? uploaded.digest.slice(7).toLowerCase() : null;
+              if (!actual) {
+                const download = await github.rest.repos.getReleaseAsset({
+                  owner,
+                  repo,
+                  asset_id: uploaded.id,
+                  headers: { accept: 'application/octet-stream' }
+                });
+                // The client returns binary responses as bytes and text responses as a string. It parses
+                // JSON responses into objects, whose stored bytes cannot be hashed any more.
+                if (download.data instanceof ArrayBuffer || download.data instanceof Uint8Array) {
+                  actual = sha256(Buffer.from(download.data));
+                } else if (typeof download.data === 'string') {
+                  actual = sha256(Buffer.from(download.data, 'utf8'));
+                }
               }
-            });
+              if (!actual) {
+                // State and size alone are no proof of the content: without a checksum nothing is published.
+                throw new Error(`The checksum of the uploaded asset ${asset.name} could not be determined (no digest, download not readable as bytes). The draft stays unpublished.`);
+              }
+              if (actual !== expected) {
+                throw new Error(`Asset ${asset.name} hat die SHA-256-Prüfsumme ${actual}, erwartet war ${expected}. Der Entwurf bleibt unveröffentlicht.`);
+              }
+              core.info(`${asset.name}: SHA-256 ${expected} stimmt mit dem hochgeladenen Asset überein.`);
+            }
+
+            await github.rest.repos.updateRelease({ owner, repo, release_id, draft: false });
+            core.info(`Release ${tag} mit ${assets.length} Assets veröffentlicht.`);
         env:
           VERSION_TAG: ${{ env.VERSION_TAG }}
           VERSION_NAME: ${{ env.VERSION_NAME }}

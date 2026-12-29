@@ -1,31 +1,31 @@
 import { MOD, DEFAULT_BLIND_CARD_COLOR, DEFAULT_PRIVATE_CARD_COLOR } from "../constants.js";
 import { applyThemeToElement } from "../../ui/theme.js";
-import { L, getSetting } from "../../ui/settings-helpers.js";
+import { L, getSetting, assertGmMayOpen, bindSettingsForm, mayOpenWorldSettings, setMany } from "../../ui/settings-helpers.js";
 import { parseHexAlpha, toHexAlpha, alphaToPercent } from "../../ui/color-utils.js";
-import { dbgInfo, dbgWarn } from "../../debug/logger.js";
+import { dbgInfo } from "../../debug/logger.js";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
 Hooks.once("init", () => {
-  game.settings.register(MOD, "hideForeignSecrets",    { name: L("BSR.Chat.Settings.HideForeign.Name", "Hide other players' secret messages"), hint: L("BSR.Chat.Settings.HideForeign.Hint", "Hide blind rolls and whispers that are not addressed to the current player. Also mutes their dice sounds."), scope: "world", config: false, restricted: true, type: Boolean, default: true });
-  game.settings.register(MOD, "muteForeignSecretSounds", { name: L("BSR.Chat.Settings.MuteForeign.Name", "Mute other players' dice sounds"), hint: L("BSR.Chat.Settings.MuteForeign.Hint", "Controls muting for other players' Private GM and Self Only roll sounds. Blind GM rolls are always muted."), scope: "world", config: false, restricted: true, type: Boolean, default: true });
-  game.settings.register(MOD, "bsrSanitizePublicGm",  { name: L("BSR.Chat.Settings.GmSanitize.Name", "Strip roll details from public GM rolls"), hint: L("BSR.Chat.Settings.GmSanitize.Hint", "Remove dice formulas and tooltips from public GM rolls so players only see the result, not how it was calculated."), scope: "world", config: false, restricted: true, type: Boolean, default: true });
-  game.settings.register(MOD, "bsrTrustedSeeDetails", { name: L("BSR.Chat.Settings.TrustedDetails.Name", "Trusted players can see GM roll details"), hint: L("BSR.Chat.Settings.TrustedDetails.Hint", "When enabled, players with the Trusted role or higher can still see dice formulas and tooltips on public GM rolls, even when stripping is active."), scope: "world", config: false, restricted: true, type: Boolean, default: false });
-  game.settings.register(MOD, "bsrNpcMaskDefault",    { name: L("BSR.NPC.Settings.MaskDefault.Name", "Hide NPC names from players"), hint: L("BSR.NPC.Settings.MaskDefault.Hint", "When enabled, NPC names in chat and the combat tracker are hidden from players until explicitly revealed."), scope: "world", config: false, restricted: true, type: Boolean, default: false });
-  game.settings.register(MOD, "bsrNpcNameReplacement", { name: L("BSR.NPC.Settings.Replacement.Name", "Placeholder name"), hint: L("BSR.NPC.Settings.Replacement.Hint", "The name shown to players in place of hidden NPC names. Leave empty to use the default."), scope: "world", config: false, restricted: true, type: String, default: "" });
-  game.settings.register(MOD, "bsrCustomCardColorsEnabled", { name: L("BSR.Chat.Settings.CustomCardColors.Name", "Enable custom chat card colors"), hint: L("BSR.Chat.Settings.CustomCardColors.Hint", "When enabled, applies your chosen background colors to Blind GM Roll and Private GM Roll chat cards. When disabled, the default FoundryVTT styling is used."), scope: "client", config: true, type: Boolean, default: false });
-  game.settings.register(MOD, "bsrBlindCardColor",   { name: L("BSR.Chat.Settings.BlindCardColor.Name",   "Blind GM Roll card color"),   hint: L("BSR.Chat.Settings.BlindCardColor.Hint",   "Background color for Blind GM Roll chat cards."),   scope: "client", config: true, type: String, default: DEFAULT_BLIND_CARD_COLOR });
-  game.settings.register(MOD, "bsrPrivateCardColor", { name: L("BSR.Chat.Settings.PrivateCardColor.Name", "Private GM Roll card color"), hint: L("BSR.Chat.Settings.PrivateCardColor.Hint", "Background color for Private GM Roll chat cards."), scope: "client", config: true, type: String, default: DEFAULT_PRIVATE_CARD_COLOR });
+  game.settings.register(MOD, "hideForeignSecrets",    { name: "BSR.Chat.Settings.HideForeign.Name", hint: "BSR.Chat.Settings.HideForeign.Hint", scope: "world", config: false, type: Boolean, default: true });
+  game.settings.register(MOD, "muteForeignSecretSounds", { name: "BSR.Chat.Settings.MuteForeign.Name", scope: "world", config: false, type: Boolean, default: true });
+  game.settings.register(MOD, "bsrSanitizePublicGm",  { name: "BSR.Chat.Settings.GmSanitize.Name", hint: "BSR.Chat.Settings.GmSanitize.Hint", scope: "world", config: false, type: Boolean, default: true });
+  game.settings.register(MOD, "bsrTrustedSeeDetails", { name: "BSR.Chat.Settings.TrustedDetails.Name", hint: "BSR.Chat.Settings.TrustedDetails.Hint", scope: "world", config: false, type: Boolean, default: false });
+  game.settings.register(MOD, "bsrNpcMaskDefault",    { name: "BSR.NPC.Settings.MaskDefault.Name", hint: "BSR.NPC.Settings.MaskDefault.Hint", scope: "world", config: false, type: Boolean, default: false });
+  game.settings.register(MOD, "bsrNpcNameReplacement", { name: "BSR.NPC.Settings.Replacement.Name", hint: "BSR.NPC.Settings.Replacement.Hint", scope: "world", config: false, type: String, default: "" });
+  game.settings.register(MOD, "bsrCustomCardColorsEnabled", { name: "BSR.General.Settings.CustomCardColors.Name", hint: "BSR.General.Settings.CustomCardColors.Hint", scope: "client", config: true, type: Boolean, default: false });
+  game.settings.register(MOD, "bsrBlindCardColor",   { name: "BSR.General.Settings.BlindCardColor.Name",   hint: "BSR.General.Settings.BlindCardColor.Hint",   scope: "client", config: true, type: String, default: DEFAULT_BLIND_CARD_COLOR });
+  game.settings.register(MOD, "bsrPrivateCardColor", { name: "BSR.General.Settings.PrivateCardColor.Name", hint: "BSR.General.Settings.PrivateCardColor.Hint", scope: "client", config: true, type: String, default: DEFAULT_PRIVATE_CARD_COLOR });
 
   class BSRMenuChatDisplay extends HandlebarsApplicationMixin(ApplicationV2) {
+    _canRender(): void { assertGmMayOpen(); }
     static DEFAULT_OPTIONS = {
       id: "bsr-chat-display-config",
       classes: ["bsr-chat-dialog", "bsr-theme"],
-      window: { title: L("BSR.Chat.Title", "Chat Display & Privacy"), icon: "fa-solid fa-comments", resizable: true },
+      window: { title: "BSR.Chat.Title", icon: "fa-solid fa-comments", resizable: true },
       position: { width: 820, height: "auto" as const },
       actions: {
-        save:          (BSRMenuChatDisplay.prototype as any)._onSaveAction,
-        cancel:        (BSRMenuChatDisplay.prototype as any)._onCancelAction
+        cancel:        BSRMenuChatDisplay.prototype._onCancelAction
       }
     };
 
@@ -42,22 +42,24 @@ Hooks.once("init", () => {
         trusted:  !!getSetting<boolean>("bsrTrustedSeeDetails", false),
         maskDef:  !!getSetting<boolean>("bsrNpcMaskDefault", false),
         repl:      getSetting<string>("bsrNpcNameReplacement", ""),
+        dsnActive: game.modules.get("dice-so-nice")?.active === true,
         labels: {
-          chatDisplay:     L("BSR.Chat.Section.ChatDisplay", "Chat Display & Privacy"),
-          hideForeignName: L("BSR.Chat.Settings.HideForeign.Name", "Hide other players' secret messages"),
-          hideForeignHint: L("BSR.Chat.Settings.HideForeign.Hint", "Hide blind rolls and whispers that are not addressed to the current player. Also mutes their dice sounds."),
-          gmRolls:         L("BSR.Chat.Section.GMRolls", "GM Roll Privacy"),
-          sanitizeName:    L("BSR.Chat.Settings.GmSanitize.Name", "Strip roll details from public GM rolls"),
-          sanitizeHint:    L("BSR.Chat.Settings.GmSanitize.Hint", "Remove dice formulas and tooltips from public GM rolls so players only see the result, not how it was calculated."),
-          trustedName:     L("BSR.Chat.Settings.TrustedDetails.Name", "Trusted players can see GM roll details"),
-          trustedHint:     L("BSR.Chat.Settings.TrustedDetails.Hint", "When enabled, players with the Trusted role or higher can still see dice formulas and tooltips on public GM rolls, even when stripping is active."),
-          npcMasking:      L("BSR.NPC.Section.NameMasking", "NPC Name Masking"),
-          npcMaskName:     L("BSR.NPC.Settings.MaskDefault.Name", "Hide NPC names from players"),
-          npcMaskHint:     L("BSR.NPC.Settings.MaskDefault.Hint", "When enabled, NPC names in chat and the combat tracker are hidden from players until explicitly revealed."),
-          npcReplName:     L("BSR.NPC.Settings.Replacement.Name", "Placeholder name"),
-          npcReplHint:     L("BSR.NPC.Settings.Replacement.Hint", "The name shown to players in place of hidden NPC names. Leave empty to use the default."),
-          cancel: L("BSR.Common.Button.Cancel", "Cancel"),
-          save:   L("BSR.Common.Button.Save", "Save")
+          chatDisplay:     L("BSR.Chat.Section.ChatDisplay"),
+          hideForeignName: L("BSR.Chat.Settings.HideForeign.Name"),
+          hideForeignHint: L("BSR.Chat.Settings.HideForeign.Hint"),
+          gmRolls:         L("BSR.Chat.Section.GMRolls"),
+          sanitizeName:    L("BSR.Chat.Settings.GmSanitize.Name"),
+          sanitizeHint:    L("BSR.Chat.Settings.GmSanitize.Hint"),
+          trustedName:     L("BSR.Chat.Settings.TrustedDetails.Name"),
+          trustedHint:     L("BSR.Chat.Settings.TrustedDetails.Hint"),
+          npcMasking:      L("BSR.NPC.Section.NameMasking"),
+          npcMaskName:     L("BSR.NPC.Settings.MaskDefault.Name"),
+          npcMaskHint:     L("BSR.NPC.Settings.MaskDefault.Hint"),
+          npcReplName:     L("BSR.NPC.Settings.Replacement.Name"),
+          npcReplHint:     L("BSR.NPC.Settings.Replacement.Hint"),
+          dsnGhostHint:    L("BSR.Chat.Note.DsnGhostDice"),
+          cancel: L("BSR.Common.Button.Cancel"),
+          save:   L("BSR.Common.Button.Save")
         }
       };
     }
@@ -65,30 +67,18 @@ Hooks.once("init", () => {
     _onRender(context: Record<string, unknown>, options: Record<string, unknown>): void {
       super._onRender(context, options);
       applyThemeToElement(this.element);
-      const form = this.element.querySelector("form");
-      if (form) form.addEventListener("submit", (ev: Event) => { ev.preventDefault(); });
+      bindSettingsForm(this, "chat-settings", fd => setMany([
+        ["hideForeignSecrets", !!fd.hide],
+        // The hidden compatibility setting follows the checkbox above it.
+        ["muteForeignSecretSounds", !!fd.hide],
+        ["bsrSanitizePublicGm", !!fd.sanitize],
+        ["bsrTrustedSeeDetails", !!fd.trusted],
+        ["bsrNpcMaskDefault", !!fd.maskDef],
+        ["bsrNpcNameReplacement", String(fd.repl ?? "").trim()]
+      ]));
     }
 
-    async #onSave(event: Event | { target: { form: HTMLFormElement | null; closest: (sel: string) => HTMLFormElement | null } }): Promise<void> {
-      const target = (event as Event).target as HTMLElement | null;
-      const form = (target as HTMLFormElement)?.tagName === "FORM"
-        ? target as HTMLFormElement
-        : (target as HTMLElement)?.closest?.("form") as HTMLFormElement | null
-          ?? ((event as any).target?.form as HTMLFormElement | null);
-      if (!form) return;
-      const fd: Record<string, any> = new foundry.applications.ux.FormDataExtended(form).object;
-      const hideForeignSecrets = !!fd.hide;
-      await game.settings.set(MOD, "hideForeignSecrets", hideForeignSecrets);
-      await game.settings.set(MOD, "muteForeignSecretSounds", hideForeignSecrets);
-      await game.settings.set(MOD, "bsrSanitizePublicGm",   !!fd.sanitize);
-      await game.settings.set(MOD, "bsrTrustedSeeDetails",  !!fd.trusted);
-      await game.settings.set(MOD, "bsrNpcMaskDefault",     !!fd.maskDef);
-      await game.settings.set(MOD, "bsrNpcNameReplacement", String(fd.repl ?? "").trim());
-      this.close();
-    }
-
-    async _onSaveAction(): Promise<void>   { await this.#onSave({ target: { form: this.element.querySelector("form"), closest: () => this.element.querySelector("form") } }); }
-    async _onCancelAction(): Promise<void> { this.close(); }
+    _onCancelAction(): void { void this.close(); }
 
   }
 
@@ -96,219 +86,70 @@ Hooks.once("init", () => {
   dbgInfo("Settings registered: Chat Privacy, GM Roll Privacy, NPC Masking");
 
   const COLOR_DEFAULTS: Record<string, string> = { bsrBlindCardColor: DEFAULT_BLIND_CARD_COLOR, bsrPrivateCardColor: DEFAULT_PRIVATE_CARD_COLOR };
-  const GM_ONLY_KEYS = ["bsrCustomCardColorsEnabled", "bsrBlindCardColor", "bsrPrivateCardColor"];
+  // The card colors are client settings every user may change. Whoever gets the General menu edits them there, so
+  // their rows are taken out of Foundry's settings page; everyone else edits them here, with a color picker.
+  const CARD_COLOR_KEYS = ["bsrCustomCardColorsEnabled", "bsrBlindCardColor", "bsrPrivateCardColor"];
   Hooks.on("renderSettingsConfig", (_app: unknown, el: HTMLElement) => {
-    if (game.user?.isGM) {
-      for (const key of GM_ONLY_KEYS) {
+    if (mayOpenWorldSettings()) {
+      for (const key of CARD_COLOR_KEYS) {
         const input = el.querySelector(`[name="${MOD}.${key}"]`);
         if (input) input.closest(".form-group")?.remove();
       }
       return;
     }
     for (const [key, def] of Object.entries(COLOR_DEFAULTS)) {
-      const textInput = el.querySelector(`input[name="${MOD}.${key}"]`) as HTMLInputElement | null;
-      if (!textInput) continue;
-      const group = textInput.closest(".form-group");
+      const hidden = el.querySelector(`input[name="${MOD}.${key}"]`) as HTMLInputElement | null;
+      if (!hidden || hidden.type === "hidden") continue;
+      const group = hidden.closest(".form-group");
       if (!group) continue;
-      const { rgb, alpha } = parseHexAlpha(textInput.value || def);
-      const wrapper = document.createElement("div");
+      const doc = el.ownerDocument;
+      const name = group.querySelector("label")?.textContent?.trim() ?? "";
+      const wrapper = doc.createElement("div");
       wrapper.className = "bsr-alpha-color";
-      const colorInput = document.createElement("input");
+      const colorInput = doc.createElement("input");
       colorInput.type = "color";
-      colorInput.value = rgb;
-      const slider = document.createElement("input");
+      // The row's label points at the field's id; the color picker takes it over, the stored field becomes hidden.
+      if (hidden.id) { colorInput.id = hidden.id; hidden.removeAttribute("id"); }
+      else if (name) colorInput.setAttribute("aria-label", name);
+      const slider = doc.createElement("input");
       slider.type = "range";
       slider.className = "bsr-alpha-slider";
       slider.min = "0";
       slider.max = "255";
-      slider.value = String(alpha);
-      const output = document.createElement("output");
+      slider.setAttribute("aria-label", `${name}: ${L("BSR.Common.Label.Opacity")}`);
+      const output = doc.createElement("output");
       output.className = "bsr-alpha-value";
-      output.textContent = alphaToPercent(alpha);
-      const hidden = textInput;
       hidden.type = "hidden";
-      const sync = (): void => {
-        const combined = toHexAlpha(colorInput.value, Number(slider.value));
-        hidden.value = combined;
-        output.textContent = alphaToPercent(Number(slider.value));
+      /** Shows a stored value in the widget; text that is no color shows the default, as the cards do. */
+      const show = (value: string): void => {
+        const { rgb, alpha } = parseHexAlpha(value, def);
+        colorInput.value = rgb;
+        slider.value = String(alpha);
+        output.textContent = alphaToPercent(alpha);
+        slider.setAttribute("aria-valuetext", output.textContent);
       };
+      const sync = (): void => {
+        hidden.value = toHexAlpha(colorInput.value, Number(slider.value));
+        output.textContent = alphaToPercent(Number(slider.value));
+        slider.setAttribute("aria-valuetext", output.textContent);
+      };
+      show(hidden.value || def);
       colorInput.addEventListener("input", sync);
       slider.addEventListener("input", sync);
-      const btn = document.createElement("button");
+      // Foundry's "Reset Defaults" writes the default into the stored field and fires `change` there.
+      hidden.addEventListener("change", () => show(hidden.value || def));
+      const btn = doc.createElement("button");
       btn.type = "button";
       btn.className = "icon";
-      btn.dataset.tooltip = L("BSR.Common.Button.ResetColor", "Reset to default");
-      const btnIcon = document.createElement("i");
+      const resetLabel = L("BSR.Common.Button.ResetColor");
+      btn.dataset.tooltip = resetLabel;
+      btn.setAttribute("aria-label", `${name}: ${resetLabel}`);
+      const btnIcon = doc.createElement("i");
       btnIcon.className = "fa-solid fa-rotate-left";
       btn.appendChild(btnIcon);
-      btn.addEventListener("click", () => {
-        const d = parseHexAlpha(def);
-        colorInput.value = d.rgb;
-        slider.value = String(d.alpha);
-        hidden.value = def;
-        output.textContent = alphaToPercent(d.alpha);
-      });
+      btn.addEventListener("click", () => { hidden.value = def; show(def); });
       wrapper.append(colorInput, slider, output, btn);
       hidden.parentElement!.insertBefore(wrapper, hidden);
     }
   });
-
-  // ---- Inject-Controls in der Chat-Konfig-Seite ----
-
-  function _checkbox(name: string, labelText: string, checked: unknown, disabled: boolean): HTMLLabelElement {
-    const lbl   = document.createElement("label");
-    lbl.className = "bsr-form-check";
-    const input = document.createElement("input");
-    input.type  = "checkbox";
-    input.name  = name;
-    if (checked)  input.checked  = true;
-    if (disabled) input.disabled = true;
-    const span  = document.createElement("span");
-    span.textContent = labelText;
-    lbl.append(input, span);
-    return lbl;
-  }
-
-  function _hint(text: string): HTMLParagraphElement {
-    const p = document.createElement("p");
-    p.className = "bsr-hint";
-    p.textContent = text;
-    return p;
-  }
-
-  function _legend(text: string): HTMLLegendElement {
-    const legend = document.createElement("legend");
-    legend.className = "bsr-inject__legend";
-    legend.textContent = text;
-    return legend;
-  }
-
-  function _divider(): HTMLHRElement {
-    const hr = document.createElement("hr");
-    hr.className = "bsr-divider bsr-inject__divider";
-    return hr;
-  }
-
-  function injectChatDisplayControls(_app: unknown, html: HTMLElement): void {
-    try {
-      if (!(html instanceof HTMLElement)) return;
-      const form = html.querySelector("form") ?? html.querySelector(".window-content form") ?? html; if (!form) return;
-      if (form.querySelector(".bsr-chatdisplay")) return;
-      const isGM  = !!game.user?.isGM;
-      const dis   = !isGM;
-
-      const fs = document.createElement("fieldset");
-      fs.className = "form-group bsr-chatdisplay bsr-inject";
-
-      // ── Chat Display & Privacy ──
-      fs.append(
-        _legend(L("BSR.Chat.Section.ChatDisplay", "Chat Display & Privacy")),
-        _checkbox("bsrHide", L("BSR.Chat.Settings.HideForeign.Name", "Hide other players' secret messages"), getSetting("hideForeignSecrets", true), dis),
-        _hint(L("BSR.Chat.Settings.HideForeign.Hint", "Hide blind rolls and whispers that are not addressed to the current player. Also mutes their dice sounds.")),
-      );
-
-      // ── GM Rolls ──
-      fs.append(
-        _divider(),
-        _legend(L("BSR.Chat.Section.GMRolls", "GM Roll Privacy")),
-        _checkbox("bsrSanitize", L("BSR.Chat.Settings.GmSanitize.Name", "Strip roll details from public GM rolls"), getSetting("bsrSanitizePublicGm", true), dis),
-        _hint(L("BSR.Chat.Settings.GmSanitize.Hint", "Remove dice formulas and tooltips from public GM rolls so players only see the result, not how it was calculated.")),
-        _checkbox("bsrTrusted", L("BSR.Chat.Settings.TrustedDetails.Name", "Trusted players can see GM roll details"), getSetting("bsrTrustedSeeDetails", false), dis),
-        _hint(L("BSR.Chat.Settings.TrustedDetails.Hint", "When enabled, players with the Trusted role or higher can still see dice formulas and tooltips on public GM rolls, even when stripping is active.")),
-      );
-
-      // ── Chat Card Colors (client-scoped, all users) ──
-      function _colorGroup(labelText: string, settingKey: string, fallback: string): HTMLDivElement {
-        const group = document.createElement("div");
-        group.className = "bsr-form-group";
-        const lbl = document.createElement("label");
-        lbl.className = "bsr-form-group__label";
-        lbl.textContent = labelText;
-        const ctrl = document.createElement("div");
-        ctrl.className = "bsr-form-group__control bsr-alpha-color";
-        const stored = getSetting<string>(settingKey, fallback);
-        const { rgb, alpha } = parseHexAlpha(stored);
-        const colorInput = document.createElement("input");
-        colorInput.type = "color";
-        colorInput.value = rgb;
-        const slider = document.createElement("input");
-        slider.type = "range";
-        slider.className = "bsr-alpha-slider";
-        slider.min = "0";
-        slider.max = "255";
-        slider.value = String(alpha);
-        const output = document.createElement("output");
-        output.className = "bsr-alpha-value";
-        output.textContent = alphaToPercent(alpha);
-        const sync = (): void => {
-          const combined = toHexAlpha(colorInput.value, Number(slider.value));
-          output.textContent = alphaToPercent(Number(slider.value));
-          game.settings.set(MOD, settingKey, combined);
-        };
-        colorInput.addEventListener("change", sync);
-        slider.addEventListener("change", sync);
-        ctrl.append(colorInput, slider, output);
-        group.append(lbl, ctrl);
-        return group;
-      }
-
-      fs.append(
-        _divider(),
-        _legend(L("BSR.Chat.Section.CardColors", "Chat Card Colors")),
-        _colorGroup(L("BSR.Chat.Settings.BlindCardColor.Name", "Blind GM Roll card color"), "bsrBlindCardColor", DEFAULT_BLIND_CARD_COLOR),
-        _hint(L("BSR.Chat.Settings.BlindCardColor.Hint", "Background color for Blind GM Roll chat cards.")),
-        _colorGroup(L("BSR.Chat.Settings.PrivateCardColor.Name", "Private GM Roll card color"), "bsrPrivateCardColor", DEFAULT_PRIVATE_CARD_COLOR),
-        _hint(L("BSR.Chat.Settings.PrivateCardColor.Hint", "Background color for Private GM Roll chat cards.")),
-      );
-
-      // ── NPC Masking ──
-      const replGroup = document.createElement("div");
-      replGroup.className = "bsr-form-group bsr-inject__npc-repl";
-      const replLabel = document.createElement("label");
-      replLabel.className = "bsr-form-group__label";
-      replLabel.textContent = L("BSR.NPC.Settings.Replacement.Name", "Placeholder name");
-      const replInput = document.createElement("input");
-      replInput.type = "text";
-      replInput.name = "bsrNpcNameReplacement";
-      replInput.value = getSetting<string>("bsrNpcNameReplacement", "");
-      replInput.className = "bsr-form-group__control";
-      if (dis) replInput.disabled = true;
-      replGroup.append(replLabel, replInput);
-
-      fs.append(
-        _divider(),
-        _legend(L("BSR.NPC.Section.NameMasking", "NPC Name Masking")),
-        _checkbox("bsrNpcMaskDefault", L("BSR.NPC.Settings.MaskDefault.Name", "Hide NPC names from players"), getSetting("bsrNpcMaskDefault", false), dis),
-        _hint(L("BSR.NPC.Settings.MaskDefault.Hint", "When enabled, NPC names in chat and the combat tracker are hidden from players until explicitly revealed.")),
-        replGroup,
-        _hint(L("BSR.NPC.Settings.Replacement.Hint", "The name shown to players in place of hidden NPC names. Leave empty to use the default.")),
-      );
-
-      form.appendChild(fs);
-
-      // ── Bind change events (GM only) ──
-      if (isGM) {
-        const bind = (name: string, key: string): void => {
-          fs.querySelector(`input[name="${name}"]`)?.addEventListener("change", (ev: Event) =>
-            game.settings.set(MOD, key, (ev.currentTarget as HTMLInputElement).checked)
-          );
-        };
-        fs.querySelector(`input[name="bsrHide"]`)?.addEventListener("change", (ev: Event) => {
-          const enabled = (ev.currentTarget as HTMLInputElement).checked;
-          game.settings.set(MOD, "hideForeignSecrets", enabled);
-          game.settings.set(MOD, "muteForeignSecretSounds", enabled);
-        });
-        bind("bsrSanitize",        "bsrSanitizePublicGm");
-        bind("bsrTrusted",         "bsrTrustedSeeDetails");
-        bind("bsrNpcMaskDefault",  "bsrNpcMaskDefault");
-        replInput.addEventListener("change", (ev: Event) =>
-          game.settings.set(MOD, "bsrNpcNameReplacement", String((ev.currentTarget as HTMLInputElement).value ?? "").trim())
-        );
-      }
-    } catch (e) { dbgWarn("Inject Chat Display controls failed", e); }
-  }
-
-  Hooks.on("renderChatLogConfig",     injectChatDisplayControls);
-  Hooks.on("renderChatDisplayConfig", injectChatDisplayControls);
-  Hooks.on("renderChatConfig",        injectChatDisplayControls);
 });

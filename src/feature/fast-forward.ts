@@ -1,5 +1,5 @@
-import { isAutoFastForward } from "../integrations/midi-qol/ff-api.js";
-import { initFFSync } from "../integrations/midi-qol/ff-sync.js";
+import { hasHookName } from "../core/policy/roll-classification.js";
+import { isAutoFastForward } from "../core/policy/fast-forward-policy.js";
 
 const FF_HOOKS: readonly [string, string][] = [
   ["attack",       "dnd5e.preRollAttackV2"],
@@ -31,13 +31,10 @@ const applyFFv2 = (config: RollConfig, dialog: DialogConfig): void => {
 for (const [type, hook] of FF_HOOKS) {
   Hooks.on(hook, (cfg: RollConfig, dlg: DialogConfig) => {
     if (type === "abilityCheck") {
-      const names = cfg?.hookNames;
-      if (Array.isArray(names) && (names.includes("tool") || names.includes("skill"))) return;
+      // Tool, skill, and initiative rolls pass through the AbilityCheck hook too; they have their own switch or none.
+      if (hasHookName(cfg, "tool", "skill", "initiativeDialog")) return;
     }
     if (isAutoFastForward(type)) applyFFv2(cfg, dlg);
   });
 }
 
-Hooks.once("ready", () => {
-  initFFSync();
-});

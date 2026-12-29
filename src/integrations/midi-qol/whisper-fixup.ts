@@ -2,16 +2,12 @@
 import { MOD } from "../../core/constants.js";
 import { shouldHideForeignSecrets } from "../../core/policy/chat-privacy.js";
 import { dbgDebug, dbgWarn } from "../../debug/logger.js";
-
-const MIDI_ID = "midi-qol";
-function isMidiActive(): boolean {
-  try { return game.modules?.get(MIDI_ID)?.active === true; } catch { return false; }
-}
+import { isMidiActive } from "./midi-common.js";
 
 Hooks.once("ready", () => {
   if (!isMidiActive()) return;
 
-  Hooks.on("preCreateChatMessage", (msg: any) => {
+  Hooks.on("preCreateChatMessage", (msg: ChatMessage) => {
     try {
       const flags = msg.flags?.[MOD];
       if (!flags) return;

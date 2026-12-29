@@ -1,56 +1,101 @@
-import { MOD, BLIND, GMROLL } from "../constants.js";
+import { MOD, BLIND, GMROLL, DEATH_MODE_BLIND, DEATH_MODE_PRIVATE, DEATH_MODE_PUBLIC, DEATH_MODES } from "../constants.js";
 import { shouldHideForeignSecrets } from "./chat-privacy.js";
 import { isAbilityCheckBlind, isAbilityCheckPrivate, normalizeAbilityId } from "./ability-check-policy.js";
 import { isSkillBlind, isSkillPrivate } from "./skill-policy.js";
 import { isSaveBlind, isSavePrivate } from "./save-policy.js";
 export function resolveSkillVisibility(skillId) {
     if (!skillId || typeof skillId !== "string")
-        return { mode: null, force: false };
+        return { mode: null };
     if (isSkillBlind(skillId))
-        return { mode: BLIND, force: true };
+        return { mode: BLIND };
     if (isSkillPrivate(skillId))
-        return { mode: GMROLL, force: true };
-    return { mode: null, force: false };
+        return { mode: GMROLL };
+    return { mode: null };
 }
 export function resolveAbilityCheckVisibility(abilityId) {
     const normalized = normalizeAbilityId(abilityId);
     if (!normalized)
-        return { mode: null, force: false };
+        return { mode: null };
     if (isAbilityCheckBlind(normalized))
-        return { mode: BLIND, force: true };
+        return { mode: BLIND };
     if (isAbilityCheckPrivate(normalized))
-        return { mode: GMROLL, force: true };
-    return { mode: null, force: false };
+        return { mode: GMROLL };
+    return { mode: null };
 }
 export function resolveSaveVisibility(abilityId) {
     if (!abilityId || typeof abilityId !== "string")
-        return { mode: null, force: false };
+        return { mode: null };
     if (isSaveBlind(abilityId))
-        return { mode: BLIND, force: true };
+        return { mode: BLIND };
     if (isSavePrivate(abilityId))
-        return { mode: GMROLL, force: true };
-    return { mode: null, force: false };
+        return { mode: GMROLL };
+    return { mode: null };
 }
-export function resolveDeathSaveVisibility() {
+/** The stored death save mode. A missing, unreadable, or unknown value counts as Blind GM, the safe side. */
+export function readDeathSaveMode() {
     try {
-        const mode = String(game.settings.get(MOD, "bsrDeathSavesMode") || "blindroll").toLowerCase();
-        if (mode === "public")
-            return { mode: null, force: true };
-        if (mode === "privatroll")
-            return { mode: GMROLL, force: true };
-        return { mode: BLIND, force: true };
+        const mode = String(game.settings.get(MOD, "bsrDeathSavesMode") ?? "").toLowerCase();
+        return DEATH_MODES.includes(mode) ? mode : DEATH_MODE_BLIND;
     }
     catch {
-        return { mode: BLIND, force: true };
+        return DEATH_MODE_BLIND;
     }
 }
-export function resolveHiddenNpcVisibility(actor) {
+export function resolveDeathSaveVisibility() {
+    const mode = readDeathSaveMode();
+    if (mode === DEATH_MODE_PUBLIC)
+        return { mode: null };
+    return { mode: mode === DEATH_MODE_PRIVATE ? GMROLL : BLIND };
+}
+/**
+ * The chat speaker a roll of this actor gets, when that speaker is a hidden token of a non-character actor; otherwise
+ * `null`. A token actor carries its token. A linked actor has none, so its speaker is resolved the way the chat
+ * message will resolve it (controlled token, else the actor's token on the viewed scene).
+ */
+export function hiddenNpcSpeakerOf(actor) {
     if (!actor || actor.type === "character")
-        return { mode: null, force: false };
+        return null;
     const tokenDoc = actor.token ?? null;
-    if (!tokenDoc?.hidden)
-        return { mode: null, force: false };
-    return { mode: BLIND, force: false };
+    if (tokenDoc)
+        return tokenDoc.hidden === true ? { scene: tokenDoc.parent?.id, token: tokenDoc.id } : null;
+    try {
+        const speaker = ChatMessage.getSpeaker({ actor });
+        return isHiddenNpcSpeaker(speaker) ? speaker : null;
+    }
+    catch {
+        return null;
+    }
+}
+/** Whether a roll of this actor comes from a hidden non-character token (the hidden-NPC default applies). */
+export function isHiddenNpcActor(actor) {
+    return hiddenNpcSpeakerOf(actor) !== null;
+}
+export function resolveHiddenNpcVisibility(actor) {
+    return { mode: isHiddenNpcActor(actor) ? BLIND : null };
+}
+/**
+ * A hidden NPC token rolls Blind GM. A Private GM entry or death-save mode must not replace that:
+ * for such a roll Private becomes Blind, every other result passes through unchanged.
+ */
+export function applyHiddenNpcPrecedence(vis, hiddenNpc) {
+    return hiddenNpc && vis.mode === GMROLL ? { mode: BLIND, hiddenNpc: true } : vis;
+}
+/** Whether a chat speaker is a hidden token of a non-character actor. Its rolls stay Blind GM whatever other modes say. */
+export function isHiddenNpcSpeaker(speaker) {
+    try {
+        return readHiddenNpcSpeaker(speaker);
+    }
+    catch {
+        return false;
+    }
+}
+/** Like `isHiddenNpcSpeaker`, but an error while reading the token reaches the caller, which can then fail closed. */
+export function readHiddenNpcSpeaker(speaker) {
+    const source = (speaker !== null && typeof speaker === "object" ? speaker : {});
+    if (!source.scene || !source.token)
+        return false;
+    const token = fromUuidSync(`Scene.${source.scene}.Token.${source.token}`);
+    return token?.hidden === true && !!token.actor && token.actor.type !== "character";
 }
 export function buildMessageRecipients(mode, authorId) {
     const gmIds = ChatMessage.getWhisperRecipients("GM").map((u) => u.id);

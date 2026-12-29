@@ -1,5 +1,6 @@
+import { queryAllWindows } from "../../ui/windows.js";
 import {
-  clientShouldSeeRealName, docFromUuidSync, isNpcRevealed, maskLabel, shouldMaskByDefault
+  viewerSeesRealName, docFromUuidSync, isMaskingEnabled, isNpcRevealed, maskLabel, shouldMaskByDefault
 } from "./reveal-state.js";
 
 interface TargetDescriptor {
@@ -23,7 +24,7 @@ interface NameState {
   rendered: string;
 }
 
-const textStates = new WeakMap<Element, NameState>();
+const textStates = new WeakMap<Node, NameState>();
 const attributeStates = new WeakMap<Element, Map<string, NameState>>();
 const observers = new WeakMap<HTMLElement, MutationObserver>();
 const recordedTargetListeners = new WeakSet<Element>();
@@ -47,28 +48,51 @@ function resolveTarget(uuid: string, message: TargetMessage): TargetIdentity {
 }
 
 function hideTarget(identity: TargetIdentity): boolean {
-  return !clientShouldSeeRealName() && shouldMaskByDefault(identity.actor)
+  return !viewerSeesRealName(identity.actor) && shouldMaskByDefault(identity.actor)
     && !isNpcRevealed(identity.actor, identity.token);
 }
 
-function originalText(element: Element): string {
+function originalText(element: Node): string {
   const current = element.textContent ?? "";
   const previous = textStates.get(element);
   return previous?.rendered === current ? previous.original : current;
 }
 
-function writeText(element: Element, original: string, rendered: string): void {
+function writeText(element: Node, original: string, rendered: string): void {
   textStates.set(element, { original, rendered });
   if (element.textContent !== rendered) element.textContent = rendered;
 }
 
-function replaceNames(value: string, names: string[]): string {
-  for (const name of new Set(names.filter(Boolean))) value = value.split(name).join(maskLabel());
+const HTML_ESCAPES: Readonly<Record<string, string>> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#x27;" };
+const escapeHtml = (text: string): string => text.replace(/[&<>"']/g, character => HTML_ESCAPES[character]);
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Replaces whole occurrences of the names only: a short name must not be replaced inside a longer word. */
+function replaceNames(value: string, names: string[], label: string = maskLabel()): string {
+  for (const name of new Set(names.filter(Boolean))) {
+    value = value.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(name)}(?![\\p{L}\\p{N}])`, "gu"), () => label);
+  }
   return value;
 }
 
+/**
+ * Replaces the names in the text nodes below `root` and keeps the markup (a flavor text may contain HTML).
+ * With `hidden` false the original text is put back.
+ */
+export function maskNamesInText(root: Element, hidden: boolean, names: string[]): void {
+  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const original = originalText(node);
+    writeText(node, original, hidden ? replaceNames(original, names) : original);
+  }
+}
+
+const MASKED_ATTRIBUTES = ["alt", "title", "aria-label", "data-tooltip", "data-tooltip-html", "data-tooltip-text"];
+/** Foundry 14 sets both of these through `innerHTML`; only `data-tooltip-text` is plain text. */
+const HTML_ATTRIBUTES = new Set(["data-tooltip", "data-tooltip-html"]);
+
 function maskAttributes(root: Element, hidden: boolean, names: string[], excludeDescendants?: string): void {
-  const attributes = ["alt", "title", "aria-label", "data-tooltip", "data-tooltip-html"];
+  const attributes = MASKED_ATTRIBUTES;
   const elements = [root, ...root.querySelectorAll(attributes.map(attribute => `[${attribute}]`).join(","))];
   for (const element of elements) {
     if (excludeDescendants && element.closest(excludeDescendants)) continue;
@@ -78,7 +102,9 @@ function maskAttributes(root: Element, hidden: boolean, names: string[], exclude
       const states = attributeStates.get(element) ?? new Map<string, NameState>();
       const previous = states.get(attribute);
       const original = previous?.rendered === current ? previous.original : current;
-      const rendered = hidden ? replaceNames(original, names) : original;
+      // The placeholder is free text from a setting; where the attribute is parsed as HTML it goes in escaped.
+      const label = HTML_ATTRIBUTES.has(attribute) ? escapeHtml(maskLabel()) : maskLabel();
+      const rendered = hidden ? replaceNames(original, names, label) : original;
       states.set(attribute, { original, rendered });
       attributeStates.set(element, states);
       if (current !== rendered) element.setAttribute(attribute, rendered);
@@ -145,18 +171,24 @@ export function applyTargetNameMasking(message: unknown, root: HTMLElement): voi
   }
 }
 
+/** Re-applies target masking when dnd5e rebuilds the target list. Only needed while masking is on. */
 export function installTargetNameObserver(message: unknown, root: HTMLElement): void {
-  if (observers.has(root)) return;
+  if (observers.has(root) || !isMaskingEnabled()) return;
   const observer = new MutationObserver(() => applyTargetNameMasking(message, root));
   observer.observe(root, {
     subtree: true, childList: true, characterData: true, attributes: true,
-    attributeFilter: ["alt", "title", "aria-label", "data-tooltip", "data-tooltip-html"]
+    attributeFilter: MASKED_ATTRIBUTES
   });
   observers.set(root, observer);
 }
 
+export function removeTargetNameObserver(root: HTMLElement): void {
+  observers.get(root)?.disconnect();
+  observers.delete(root);
+}
+
 export function refreshTargetNames(): void {
-  for (const root of document.querySelectorAll<HTMLElement>(".chat-message[data-message-id]")) {
+  for (const root of queryAllWindows(".chat-message[data-message-id]")) {
     applyTargetNameMasking(game.messages?.get(root.dataset.messageId ?? ""), root);
   }
 }

@@ -20,6 +20,7 @@ import "./debug/logger.js";
 import "./debug/troubleshooter.js";
 
 // ── 2. Settings ──
+import "./core/settings/setting-maintenance.js";
 import "./core/settings/base-settings.js";
 import "./core/settings/general-settings.js";
 import "./core/settings/skill-save-settings.js";
@@ -30,6 +31,7 @@ import "./core/settings/ff-settings.js";
 
 // ── 3. Integrations ──
 import "./integrations/midi-qol/skill-save-sync.js";
+import "./integrations/midi-qol/ff-sync.js";
 
 // ── 3b. Roll-Config Guard ──
 import "./core/state/roll-config-guard.js";
@@ -52,6 +54,4 @@ import "./feature/npc-reveal/index.js";
 import "./integrations/dsn/dsn.js";
 
 // ── 6. MidiQOL Fixes ──
-import "./integrations/midi-qol/npc-hidden-fix.js";
-import "./integrations/midi-qol/death-save-fix.js";
 import "./integrations/midi-qol/whisper-fixup.js";

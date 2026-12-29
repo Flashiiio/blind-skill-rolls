@@ -1,20 +1,14 @@
-import { MOD, BLIND, GMROLL } from "../core/constants.js";
-import { resolveAbilityCheckVisibility, buildMessageRecipients } from "../core/policy/roll-visibility.js";
+import { resolveAbilityCheckVisibility, applyHiddenNpcPrecedence, isHiddenNpcActor, isHiddenNpcSpeaker } from "../core/policy/roll-visibility.js";
 import { normalizeAbilityId } from "../core/policy/ability-check-policy.js";
 import { setPendingAbilityCheck, peekPendingAbilityCheck, clearPendingAbilityCheck, clearPendingAbilityChecksForActor } from "../core/state/pending-ability-check.js";
-import { setDsnPendingMode } from "../core/state/pending-dsn.js";
-import { setDsnRollMode } from "../core/policy/dsn-visibility.js";
-import { guardedHookOnce } from "../core/state/roll-config-guard.js";
-import { setRollConfigSelectBlind, setRollConfigSelectPrivate } from "../ui/roll-config-dialog.js";
 import { dbgWarn } from "../debug/logger.js";
-import { getRollMetadata } from "../core/policy/roll-classification.js";
+import { getRollMetadata, hasHookName, resolveActorId, rollTypeOf } from "../core/policy/roll-classification.js";
+import {
+  applyRollModeAfterDialog, enforceMessageVisibility, failClosed, lockRollModeInDialog, messageAuthorId, presetRollMode,
+  type RollModeNotes
+} from "./roll-enforcement.js";
 
-const CHECK_BLIND_NOTE_KEY = "BSR.AbilityChecks.Note.BlindGMRoll";
-const CHECK_BLIND_NOTE_FB = "This ability check is configured for Blind GM Roll";
-const CHECK_PRIVATE_NOTE_KEY = "BSR.AbilityChecks.Note.PrivateGMRoll";
-const CHECK_PRIVATE_NOTE_FB = "This ability check is configured for Private GM Roll";
-
-const resolveActorId = (cfg: any): string | null => cfg?.subject?.id ?? cfg?.subject?.actor?.id ?? cfg?.actorId ?? null;
+const CHECK_NOTES: RollModeNotes = { blind: "BSR.AbilityChecks.Note.BlindGMRoll", private: "BSR.AbilityChecks.Note.PrivateGMRoll" };
 
 const abilityIdFrom = (...values: unknown[]): string | null => {
   for (const value of values) {
@@ -24,26 +18,21 @@ const abilityIdFrom = (...values: unknown[]): string | null => {
   return null;
 };
 
-const isSecondaryAbilityHook = (config: any): boolean => {
-  const names = config?.hookNames;
-  return Array.isArray(names) && (names.includes("skill") || names.includes("tool") || names.includes("savingThrow") || names.includes("save") || names.includes("deathSave"));
-};
+// dnd5e also sends skill, tool, save, death-save, and initiative rolls through the AbilityCheck hooks; those are not ability checks here.
+const SECONDARY_HOOK_NAMES: readonly string[] = ["skill", "tool", "savingThrow", "save", "deathSave", "initiativeDialog"];
 
-const applyVisibilityToConfig = (config: any, abilityId: string, vis: { mode: string | null }): void => {
-  if (!vis.mode || !config || typeof config !== "object") return;
+const isSecondaryAbilityHook = (config: unknown): boolean => hasHookName(config, ...SECONDARY_HOOK_NAMES);
 
-  config.rollMode = vis.mode;
-  if (config.dialog && typeof config.dialog === "object") config.dialog.rollMode = vis.mode;
+/** dnd5e passes the ability as `ability`; every other location is a fallback. The values go through `normalizeAbilityId`. */
+interface AbilityCheckRollConfig extends RollProcessConfig {
+  ability?: unknown;
+  abilityId?: unknown;
+  roll?: { abilityId?: unknown; ability?: unknown; context?: { ability?: unknown } };
+  context?: { ability?: unknown };
+  data?: { abilityId?: unknown; ability?: unknown };
+}
 
-  setPendingAbilityCheck(abilityId, null, resolveActorId(config));
-  if (vis.mode === BLIND) {
-    guardedHookOnce("renderRollConfigurationDialog", (app: any, el: HTMLElement) => setRollConfigSelectBlind(el ?? app?.element, CHECK_BLIND_NOTE_KEY, CHECK_BLIND_NOTE_FB));
-  } else if (vis.mode === GMROLL) {
-    guardedHookOnce("renderRollConfigurationDialog", (app: any, el: HTMLElement) => setRollConfigSelectPrivate(el ?? app?.element, CHECK_PRIVATE_NOTE_KEY, CHECK_PRIVATE_NOTE_FB));
-  }
-};
-
-Hooks.on("dnd5e.preRollAbilityCheckV2", (cfg: any, dialog: any, message: any) => {
+Hooks.on("dnd5e.preRollAbilityCheckV2", (cfg: AbilityCheckRollConfig, dialog: RollDialogConfig, message: RollMessageConfig) => {
   try {
     if (isSecondaryAbilityHook(cfg)) return;
     const key: string | null = abilityIdFrom(
@@ -57,25 +46,21 @@ Hooks.on("dnd5e.preRollAbilityCheckV2", (cfg: any, dialog: any, message: any) =>
       cfg?.data?.ability
     );
     if (!key) return;
-    const vis = resolveAbilityCheckVisibility(key);
+    const vis = applyHiddenNpcPrecedence(resolveAbilityCheckVisibility(key), isHiddenNpcActor(cfg?.subject));
     if (!vis.mode) {
       clearPendingAbilityChecksForActor(null, resolveActorId(cfg));
       return;
     }
 
-    applyVisibilityToConfig(cfg, key, vis);
-    if (message && typeof message === "object") message.rollMode = vis.mode;
-    if (dialog && typeof dialog === "object") {
-      if (!dialog.options) dialog.options = {};
-      if (!dialog.options.default) dialog.options.default = {};
-      dialog.options.default.rollMode = vis.mode;
-    }
+    setPendingAbilityCheck(key, null, resolveActorId(cfg));
+    lockRollModeInDialog(cfg, vis, CHECK_NOTES);
+    presetRollMode(dialog, message, vis.mode);
   } catch (e) {
     dbgWarn("preRollAbilityCheckV2", e);
   }
 });
 
-Hooks.on("dnd5e.postAbilityCheckRollConfiguration", (rolls: any, config: any, dialog: any, message: any) => {
+Hooks.on("dnd5e.postAbilityCheckRollConfiguration", (rolls: ChatMessageRoll[], config: AbilityCheckRollConfig, _dialog: unknown, message: RollMessageConfig) => {
   try {
     if (isSecondaryAbilityHook(config)) return;
     const key: string | null = abilityIdFrom(
@@ -95,35 +80,37 @@ Hooks.on("dnd5e.postAbilityCheckRollConfiguration", (rolls: any, config: any, di
     );
     if (!key) return;
 
-    const vis = resolveAbilityCheckVisibility(key);
+    const vis = applyHiddenNpcPrecedence(resolveAbilityCheckVisibility(key), isHiddenNpcActor(config?.subject));
     if (!vis.mode) {
       clearPendingAbilityChecksForActor(null, resolveActorId(config));
       return;
     }
 
-    if (message && typeof message === "object") message.rollMode = vis.mode;
-    if (Array.isArray(rolls)) for (const roll of rolls) { if (roll?.options) setDsnRollMode(roll, vis.mode); }
+    applyRollModeAfterDialog(rolls, message, vis.mode);
     setPendingAbilityCheck(key, null, resolveActorId(config));
   } catch (e) {
     dbgWarn("postAbilityCheckRollConfiguration", e);
   }
 });
 
-Hooks.on("preCreateChatMessage", (msg: any, data: any, options: any, userId: any) => {
+Hooks.on("preCreateChatMessage", (msg: ChatMessage, data: ChatMessageCreateData, _options: unknown, userId: string | undefined) => {
+  let recognised = false;
   try {
     const metadata = getRollMetadata(data);
     const docMetadata = getRollMetadata(msg);
     if (metadata.skill || docMetadata.skill || metadata.tool || docMetadata.tool) return;
 
-    const author = userId ?? data?.author ?? msg?.author?.id ?? game.user?.id;
-    const authorId: string = typeof author === "object" ? author.id : author;
+    const authorId = messageAuthorId(msg, data, userId);
     const actorId: string | null = msg?.speaker?.actor ?? data?.speaker?.actor ?? null;
 
     const pendingKey = peekPendingAbilityCheck(authorId, actorId);
     const effectiveRollType = metadata.type ?? docMetadata.type;
     const rollType = typeof effectiveRollType === "string" ? effectiveRollType.toLowerCase().replace(/[-_\s]/g, "") : null;
     if (rollType && !["ability", "abilitycheck", "check"].includes(rollType)) return;
-    if (!rollType && !pendingKey) return;
+    // A pending check only completes a message whose roll dnd5e built as a check. Plain chat text, whispers, and rolls
+    // from other sources (a typed formula, a table draw, a macro) keep their recipients.
+    if (!rollType && (!pendingKey || rollTypeOf(msg) !== "check")) return;
+    recognised = true;
 
     let key: string | null = abilityIdFrom(metadata.ability, docMetadata.ability);
 
@@ -146,22 +133,13 @@ Hooks.on("preCreateChatMessage", (msg: any, data: any, options: any, userId: any
     if (!key) key = pendingKey;
     if (!key) return;
 
-    const vis = resolveAbilityCheckVisibility(key);
+    const vis = applyHiddenNpcPrecedence(resolveAbilityCheckVisibility(key), isHiddenNpcSpeaker(msg?.speaker ?? data?.speaker));
     if (!vis.mode) return;
 
-    const recipients = buildMessageRecipients(vis.mode, authorId);
-    msg.updateSource({ blind: recipients.blind, whisper: recipients.whisper });
-    msg.updateSource({ [`flags.${MOD}.rollKind`]: "abilityCheck" });
-    if (recipients.bsrBlind) {
-      msg.updateSource({ [`flags.${MOD}.bsrBlind`]: true });
-    }
-    if (recipients.bsrPrivate) {
-      msg.updateSource({ [`flags.${MOD}.bsrPrivate`]: true });
-    }
-    if (vis.mode === BLIND) setDsnPendingMode("blind");
-    else if (vis.mode === GMROLL) setDsnPendingMode("private");
+    enforceMessageVisibility(msg, vis.mode, authorId, "abilityCheck");
     clearPendingAbilityCheck(key, authorId, actorId);
   } catch (e) {
-    dbgWarn("preCreateChatMessage (ability checks)", e);
+    if (recognised) failClosed(msg, "preCreateChatMessage (ability checks)", e);
+    else dbgWarn("preCreateChatMessage (ability checks)", e);
   }
 });

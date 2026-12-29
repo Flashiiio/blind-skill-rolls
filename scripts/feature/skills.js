@@ -1,19 +1,17 @@
-import { MOD, BLIND, GMROLL } from "../core/constants.js";
-import { resolveSkillVisibility, buildMessageRecipients } from "../core/policy/roll-visibility.js";
+import { MOD } from "../core/constants.js";
+import { L } from "../core/i18n.js";
+import { resolveSkillVisibility, applyHiddenNpcPrecedence, isHiddenNpcActor, isHiddenNpcSpeaker } from "../core/policy/roll-visibility.js";
 import { setPendingSkill, peekPendingSkill, clearPendingSkill, clearPendingSkillsForActor } from "../core/state/pending-skill.js";
-import { setDsnPendingMode } from "../core/state/pending-dsn.js";
-import { setDsnRollMode } from "../core/policy/dsn-visibility.js";
-import { guardedHookOnce } from "../core/state/roll-config-guard.js";
-import { setRollConfigSelectBlind, setRollConfigSelectPrivate } from "../ui/roll-config-dialog.js";
 import { dbgWarn } from "../debug/logger.js";
-import { getRollMetadata } from "../core/policy/roll-classification.js";
-const SKILL_BLIND_NOTE_KEY = "BSR.Skills.Note.BlindGMRoll";
-const SKILL_BLIND_NOTE_FB = "This skill is configured for Blind GM Roll";
-const SKILL_PRIVATE_NOTE_KEY = "BSR.Skills.Note.PrivateGMRoll";
-const SKILL_PRIVATE_NOTE_FB = "This skill is configured for Private GM Roll";
+import { getRollMetadata, resolveActorId, rollTypeOf } from "../core/policy/roll-classification.js";
+import { isMidiActive } from "../integrations/midi-qol/midi-common.js";
+import { runAction } from "../ui/run-action.js";
+import { applyRollModeAfterDialog, enforceMessageVisibility, failClosed, lockRollModeInDialog, messageAuthorId, presetRollMode } from "./roll-enforcement.js";
+import { isHtmlElement } from "../ui/windows.js";
+const SKILL_NOTES = { blind: "BSR.Skills.Note.BlindGMRoll", private: "BSR.Skills.Note.PrivateGMRoll" };
 const getMsgFromLi = (li) => {
     let el = null;
-    if (li instanceof HTMLElement)
+    if (isHtmlElement(li))
         el = li;
     else if (li?.dataset)
         el = li;
@@ -28,7 +26,20 @@ const getMsgFromLi = (li) => {
 const revealToRoller = async (message) => {
     if (!message)
         return;
-    await message.setFlag(MOD, "revealedToRoller", true);
+    const authorId = message.author?.id;
+    if (!isMidiActive() || !message.blind || !authorId) {
+        await message.setFlag(MOD, "revealedToRoller", true);
+        return;
+    }
+    // MidiQOL replaces the result on every natively blind card on player clients, revealed or not. The message therefore
+    // becomes a whisper to the GMs and the roller; `bsrBlind` keeps it a blind roll for BSR (other players, card color).
+    const gmIds = ChatMessage.getWhisperRecipients("GM").map((user) => user.id);
+    await message.update({
+        blind: false,
+        whisper: Array.from(new Set([...message.whisper, ...gmIds, authorId])),
+        [`flags.${MOD}.bsrBlind`]: true,
+        [`flags.${MOD}.revealedToRoller`]: true
+    });
 };
 const revealToEveryone = async (message) => {
     if (!message)
@@ -69,7 +80,7 @@ const canRevealBsrPrivateToEveryone = (message) => {
     catch {
         return false;
     }
-    return !!message.blind || (Array.isArray(message.whisper) && message.whisper.length > 0) || !!message.getFlag?.(MOD, "bsrPrivate");
+    return true;
 };
 const isBsrPrivateMessage = (message) => {
     try {
@@ -98,76 +109,74 @@ function suppressCoreMakePrivateForBsrPrivate(menuItems) {
     };
     coreConceal._bsrConcealWrapped = true;
 }
+/**
+ * Foundry offers "Reveal Message" to the author of a secret message whose content the author can read. A player reads
+ * an own Blind GM roll once the GM has revealed it to the roller, but making it public stays the GM's decision
+ * (and BSR's flags are only cleared on a GM's reveal), so the entry is not offered to players for BSR blind rolls.
+ */
+function suppressCoreRevealForBlindRolls(menuItems) {
+    const coreReveal = menuItems.find((entry) => entry?.label === "CHAT.RevealMessage" || entry?.name === "CHAT.RevealMessage");
+    if (!coreReveal || coreReveal._bsrRevealWrapped)
+        return;
+    const originalVisible = coreReveal.visible;
+    const originalCondition = coreReveal.condition;
+    coreReveal.visible = (target) => {
+        const message = getMsgFromLi(target);
+        if (!game.user?.isGM && message && (message.blind || message.getFlag?.(MOD, "bsrBlind")))
+            return false;
+        if (typeof originalVisible === "function")
+            return originalVisible(target);
+        if (typeof originalCondition === "function")
+            return originalCondition(target);
+        return originalVisible ?? true;
+    };
+    coreReveal._bsrRevealWrapped = true;
+}
 // ---- Context-Menu: reveal actions ----
-Hooks.on("getChatMessageContextOptions", (app, menuItems) => {
+Hooks.on("getChatMessageContextOptions", (_app, menuItems) => {
     suppressCoreMakePrivateForBsrPrivate(menuItems);
+    suppressCoreRevealForBlindRolls(menuItems);
     const revealToRollerEntry = {
-        name: game.i18n?.has?.("BSR.Skills.Action.RevealToRoller")
-            ? game.i18n.localize("BSR.Skills.Action.RevealToRoller")
-            : "Reveal to roller",
+        label: L("BSR.Chat.Action.RevealToRoller"),
         icon: '<i class="fa-solid fa-eye"></i>',
-        condition: (target) => {
+        visible: (target) => {
             if (!game.user?.isGM)
                 return false;
             return canRevealToRoller(getMsgFromLi(target));
         },
-        callback: async (target) => revealToRoller(getMsgFromLi(target))
+        onClick: (_event, target) => runAction(() => revealToRoller(getMsgFromLi(target)))
     };
     const revealToEveryoneEntry = {
-        name: game.i18n?.has?.("BSR.Chat.Action.RevealToEveryone")
-            ? game.i18n.localize("BSR.Chat.Action.RevealToEveryone")
-            : "Reveal To Everyone",
+        label: L("BSR.Chat.Action.RevealToEveryone"),
         icon: '<i class="fa-solid fa-eye"></i>',
-        condition: (target) => canRevealBsrPrivateToEveryone(getMsgFromLi(target)),
-        callback: async (target) => revealToEveryone(getMsgFromLi(target))
+        visible: (target) => canRevealBsrPrivateToEveryone(getMsgFromLi(target)),
+        onClick: (_event, target) => runAction(() => revealToEveryone(getMsgFromLi(target)))
     };
     const revealEveryoneIdx = menuItems.findIndex((i) => i.icon?.includes("fa-eye"));
     const insertAt = revealEveryoneIdx >= 0 ? revealEveryoneIdx + 1 : menuItems.length;
     menuItems.splice(insertAt, 0, revealToEveryoneEntry, revealToRollerEntry);
 });
-const resolveActorId = (cfg) => cfg?.subject?.id ?? cfg?.subject?.actor?.id ?? cfg?.actorId ?? null;
-const applyVisibilityToConfig = (config, skillId, vis) => {
-    if (!vis.mode || !config || typeof config !== "object")
-        return;
-    config.rollMode = vis.mode;
-    if (config.dialog && typeof config.dialog === "object")
-        config.dialog.rollMode = vis.mode;
-    setPendingSkill(skillId, null, resolveActorId(config));
-    if (vis.mode === BLIND) {
-        guardedHookOnce("renderRollConfigurationDialog", (app, el) => setRollConfigSelectBlind(el ?? app?.element, SKILL_BLIND_NOTE_KEY, SKILL_BLIND_NOTE_FB));
-    }
-    else if (vis.mode === GMROLL) {
-        guardedHookOnce("renderRollConfigurationDialog", (app, el) => setRollConfigSelectPrivate(el ?? app?.element, SKILL_PRIVATE_NOTE_KEY, SKILL_PRIVATE_NOTE_FB));
-    }
-};
 // ---- dnd5e.preRollSkillV2 ----
 Hooks.on("dnd5e.preRollSkillV2", (cfg, dialog, message) => {
     try {
         const key = cfg?.skill ?? cfg?.skillId ?? cfg?.abilitySkill ?? null;
         if (!key)
             return;
-        const vis = resolveSkillVisibility(key);
+        const vis = applyHiddenNpcPrecedence(resolveSkillVisibility(key), isHiddenNpcActor(cfg?.subject));
         if (!vis.mode) {
             clearPendingSkillsForActor(null, resolveActorId(cfg));
             return;
         }
-        applyVisibilityToConfig(cfg, key, vis);
-        if (message && typeof message === "object")
-            message.rollMode = vis.mode;
-        if (dialog && typeof dialog === "object") {
-            if (!dialog.options)
-                dialog.options = {};
-            if (!dialog.options.default)
-                dialog.options.default = {};
-            dialog.options.default.rollMode = vis.mode;
-        }
+        setPendingSkill(key, null, resolveActorId(cfg));
+        lockRollModeInDialog(cfg, vis, SKILL_NOTES);
+        presetRollMode(dialog, message, vis.mode);
     }
     catch (e) {
         dbgWarn("preRollSkillV2", e);
     }
 });
 // ---- dnd5e.postSkillRollConfiguration ----
-Hooks.on("dnd5e.postSkillRollConfiguration", (rolls, config, dialog, message) => {
+Hooks.on("dnd5e.postSkillRollConfiguration", (rolls, config, _dialog, message) => {
     try {
         const key = config?.skill ?? config?.skillId
             ?? rolls?.[0]?.data?.skill ?? rolls?.[0]?.options?.skill
@@ -175,18 +184,12 @@ Hooks.on("dnd5e.postSkillRollConfiguration", (rolls, config, dialog, message) =>
             ?? peekPendingSkill(null, resolveActorId(config));
         if (!key)
             return;
-        const vis = resolveSkillVisibility(key);
+        const vis = applyHiddenNpcPrecedence(resolveSkillVisibility(key), isHiddenNpcActor(config?.subject));
         if (!vis.mode) {
             clearPendingSkillsForActor(null, resolveActorId(config));
             return;
         }
-        if (message && typeof message === "object")
-            message.rollMode = vis.mode;
-        if (Array.isArray(rolls))
-            for (const roll of rolls) {
-                if (roll?.options)
-                    setDsnRollMode(roll, vis.mode);
-            }
+        applyRollModeAfterDialog(rolls, message, vis.mode);
         setPendingSkill(key, null, resolveActorId(config));
     }
     catch (e) {
@@ -194,7 +197,8 @@ Hooks.on("dnd5e.postSkillRollConfiguration", (rolls, config, dialog, message) =>
     }
 });
 // ---- preCreateChatMessage (Skills) ----
-Hooks.on("preCreateChatMessage", (msg, data, options, userId) => {
+Hooks.on("preCreateChatMessage", (msg, data, _options, userId) => {
+    let recognised = false;
     try {
         const metadata = getRollMetadata(data);
         const docMetadata = getRollMetadata(msg);
@@ -214,33 +218,26 @@ Hooks.on("preCreateChatMessage", (msg, data, options, userId) => {
             }
             catch { /* ignore */ }
         }
-        const author = userId ?? data?.author ?? msg?.author?.id ?? game.user?.id;
-        const authorId = typeof author === "object" ? author.id : author;
+        const authorId = messageAuthorId(msg, data, userId);
         const actorId = msg?.speaker?.actor ?? data?.speaker?.actor ?? null;
-        if (!key)
+        // A pending skill only completes a message whose roll dnd5e built as a check. Plain chat text, whispers, and rolls
+        // from other sources (a typed formula, a table draw, a macro) keep their recipients.
+        if (!key && rollTypeOf(msg) === "check")
             key = peekPendingSkill(authorId, actorId);
         if (!key)
             return;
-        const vis = resolveSkillVisibility(key);
+        recognised = true;
+        const vis = applyHiddenNpcPrecedence(resolveSkillVisibility(key), isHiddenNpcSpeaker(msg?.speaker ?? data?.speaker));
         if (!vis.mode)
             return;
-        const recipients = buildMessageRecipients(vis.mode, authorId);
-        msg.updateSource({ blind: recipients.blind, whisper: recipients.whisper });
-        msg.updateSource({ [`flags.${MOD}.rollKind`]: "skill" });
-        if (recipients.bsrBlind) {
-            msg.updateSource({ [`flags.${MOD}.bsrBlind`]: true });
-        }
-        if (recipients.bsrPrivate) {
-            msg.updateSource({ [`flags.${MOD}.bsrPrivate`]: true });
-        }
-        if (vis.mode === BLIND)
-            setDsnPendingMode('blind');
-        else if (vis.mode === GMROLL)
-            setDsnPendingMode('private');
+        enforceMessageVisibility(msg, vis.mode, authorId, "skill");
         clearPendingSkill(key, authorId, actorId);
     }
     catch (e) {
-        dbgWarn("preCreateChatMessage (skills)", e);
+        if (recognised)
+            failClosed(msg, "preCreateChatMessage (skills)", e);
+        else
+            dbgWarn("preCreateChatMessage (skills)", e);
     }
 });
 // ---- renderChatMessageHTML: Revealed-Badge ----
@@ -253,13 +250,11 @@ Hooks.on("renderChatMessageHTML", (message, html) => {
         const meta = html.querySelector?.(".message-metadata");
         if (!meta || meta.querySelector?.(".bsr-revealed-badge"))
             return;
-        const LABEL = game.i18n?.has?.("BSR.Skills.Label.RevealedToRoller")
-            ? game.i18n.localize("BSR.Skills.Label.RevealedToRoller")
-            : "Revealed to roller";
-        const badge = document.createElement("span");
+        const LABEL = L("BSR.Chat.Label.RevealedToRoller");
+        const badge = html.ownerDocument.createElement("span");
         badge.className = "bsr-revealed-badge";
         badge.setAttribute("title", LABEL);
-        const icon = document.createElement("i");
+        const icon = html.ownerDocument.createElement("i");
         icon.className = "fa-solid fa-eye fa-fw";
         badge.appendChild(icon);
         meta.insertBefore(badge, meta.firstChild);

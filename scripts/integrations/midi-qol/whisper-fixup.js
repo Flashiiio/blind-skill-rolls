@@ -1,15 +1,7 @@
 import { MOD } from "../../core/constants.js";
 import { shouldHideForeignSecrets } from "../../core/policy/chat-privacy.js";
 import { dbgDebug, dbgWarn } from "../../debug/logger.js";
-const MIDI_ID = "midi-qol";
-function isMidiActive() {
-    try {
-        return game.modules?.get(MIDI_ID)?.active === true;
-    }
-    catch {
-        return false;
-    }
-}
+import { isMidiActive } from "./midi-common.js";
 Hooks.once("ready", () => {
     if (!isMidiActive())
         return;
