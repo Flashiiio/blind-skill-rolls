@@ -1,10 +1,14 @@
 import { MOD } from "../../core/constants.js";
+import { onSettingChange } from "../../core/settings/setting-events.js";
 import { dbgWarn } from "../../debug/logger.js";
-import { FLAG_SCOPE, FLAG_KEY_REVEALED, FLAG_KEY_PERM_REVEALED, L, isGM, safeParse, resolveBaseActor, resolveActorFromKeys, isNpcPermanentlyRevealed } from "./reveal-state.js";
-import { attachKeys, applyMaskedName, installObserver, ensureToggleButton, updateButtonIcon, updatePermRevealBadge, refreshByKeys, toggleRevealFromLi } from "./chat-masking.js";
-import { forceRefreshCombatDock, refreshNativeCombatTracker, registerDockPatch, registerDockHooks, maskNativeCombatTracker, markRevealedInCombatTracker, addCombatTrackerToggleButtons } from "./combat-tracker.js";
+import { runAction } from "../../ui/run-action.js";
+import { onEveryDocument } from "../../ui/windows.js";
+import { FLAG_SCOPE, FLAG_KEY_REVEALED, FLAG_KEY_PERM_REVEALED, FLAG_KEY_MESSAGE_REVEALED, L, isGM, safeParse, resolveBaseActor, resolveActorFromKeys, isNpcPermanentlyRevealed } from "./reveal-state.js";
+import { attachKeys, applyMaskedName, installObserver, ensureToggleButton, updateButtonIcon, updatePermRevealBadge, refreshByKeys, toggleRevealFromLi, syncMaskingObservers } from "./chat-masking.js";
+import { forceRefreshCombatDock, refreshNativeCombatTracker, registerDockPatch, maskNativeCombatTracker, markRevealedInCombatTracker, addCombatTrackerToggleButtons } from "./combat-tracker.js";
 import { applyTargetNameMasking, installTargetNameObserver } from "./target-masking.js";
 // ---- Permanent Reveal Toggle ----
+/** Flips the actor's permanent reveal flag. The `updateActor` hook redraws cards, tracker, and Dock on every client. */
 async function togglePermanentReveal(actor) {
     if (!actor)
         return;
@@ -12,15 +16,6 @@ async function togglePermanentReveal(actor) {
     if (!base)
         return;
     await base.setFlag(FLAG_SCOPE, FLAG_KEY_PERM_REVEALED, !isNpcPermanentlyRevealed(base));
-    refreshByKeys(null);
-    forceRefreshCombatDock();
-    refreshNativeCombatTracker();
-    try {
-        game.socket?.emit(`module.${MOD}`, { op: "refreshByKeys", keys: null });
-        game.socket?.emit(`module.${MOD}`, { op: "refreshCombatDock", full: false });
-        game.socket?.emit(`module.${MOD}`, { op: "refreshNativeTracker" });
-    }
-    catch { /* ignore */ }
 }
 // ---- Context-Menu Helpers ----
 function getActorFromDirEntry(el) {
@@ -49,14 +44,14 @@ function getActorFromChatEntry(el) {
     return null;
 }
 // ---- Context-Menus ----
-Hooks.on("getActorContextOptions", (app, menuItems) => {
+Hooks.on("getActorContextOptions", (_app, menuItems) => {
     menuItems.push({
-        name: L("BSR.NPC.Action.TogglePermanentReveal", "Toggle Permanent NPC Reveal"),
+        label: L("BSR.NPC.Action.TogglePermanentReveal"),
         icon: '<i class="fa-solid fa-id-badge"></i>',
-        condition: (el) => { if (!game.user?.isGM)
-            return false; const a = getActorFromDirEntry(el); return a && a.type !== "character"; },
-        callback: (el) => { const a = getActorFromDirEntry(el); if (a)
-            togglePermanentReveal(a); }
+        visible: (el) => { if (!game.user?.isGM)
+            return false; const a = getActorFromDirEntry(el); return !!a && a.type !== "character"; },
+        onClick: (_event, el) => { const a = getActorFromDirEntry(el); if (a)
+            runAction(() => togglePermanentReveal(a)); }
     });
 });
 function bsrCombatTrackerContextHandler(_app, menuItems) {
@@ -64,24 +59,23 @@ function bsrCombatTrackerContextHandler(_app, menuItems) {
         return;
     menuItems.push({
         _bsrPermReveal: true,
-        name: L("BSR.NPC.Action.TogglePermanentReveal", "Toggle Permanent NPC Reveal"),
+        label: L("BSR.NPC.Action.TogglePermanentReveal"),
         icon: '<i class="fa-solid fa-id-badge"></i>',
-        condition: (el) => { if (!game.user?.isGM)
-            return false; const a = getActorFromCombatantEntry(el); return a && a.type !== "character"; },
-        callback: (el) => { const a = getActorFromCombatantEntry(el); if (a)
-            togglePermanentReveal(a); }
+        visible: (el) => { if (!game.user?.isGM)
+            return false; const a = getActorFromCombatantEntry(el); return !!a && a.type !== "character"; },
+        onClick: (_event, el) => { const a = getActorFromCombatantEntry(el); if (a)
+            runAction(() => togglePermanentReveal(a)); }
     });
 }
 Hooks.on("getCombatTrackerContextOptions", bsrCombatTrackerContextHandler);
-Hooks.on("getCombatantContextOptions", bsrCombatTrackerContextHandler);
-Hooks.on("getChatMessageContextOptions", (app, menuItems) => {
+Hooks.on("getChatMessageContextOptions", (_app, menuItems) => {
     menuItems.push({
-        name: L("BSR.NPC.Action.TogglePermanentReveal", "Toggle Permanent NPC Reveal"),
+        label: L("BSR.NPC.Action.TogglePermanentReveal"),
         icon: '<i class="fa-solid fa-id-badge"></i>',
-        condition: (el) => { if (!game.user?.isGM)
-            return false; const a = getActorFromChatEntry(el); return a && a.type !== "character"; },
-        callback: (el) => { const a = getActorFromChatEntry(el); if (a)
-            togglePermanentReveal(a); }
+        visible: (el) => { if (!game.user?.isGM)
+            return false; const a = getActorFromChatEntry(el); return !!a && a.type !== "character"; },
+        onClick: (_event, el) => { const a = getActorFromChatEntry(el); if (a)
+            runAction(() => togglePermanentReveal(a)); }
     });
 });
 // ---- Chat Message Rendering ----
@@ -103,38 +97,38 @@ function applyChatMasking(message, li) {
 }
 Hooks.on("renderChatMessageHTML", applyChatMasking);
 Hooks.on("dnd5e.renderChatMessage", applyChatMasking);
-// ---- Ready Hook: Click-Handler, Socket, Settings-Listener ----
+function refreshAllSurfaces() {
+    refreshByKeys(null);
+    forceRefreshCombatDock();
+    refreshNativeCombatTracker();
+}
+// ---- Ready Hook: Toggle-Handler, Settings-Listener ----
 Hooks.once("ready", () => {
-    const chatRoot = (ui?.chat?.element || document);
-    chatRoot.addEventListener?.("click", (ev) => {
+    // Chat cards also render outside the sidebar log (message popouts, popped-out log, notifications) and in detached windows.
+    const onToggle = (ev) => {
         const a = ev.target?.closest?.("a.bsr-toggle-name");
         if (!a || !isGM())
+            return;
+        // Not `instanceof KeyboardEvent`: an event of a detached window belongs to that window's own classes.
+        if (ev.type === "keydown" && !["Enter", " "].includes(ev.key))
             return;
         const li = a.closest?.(".chat-message");
         if (!li)
             return;
         ev.preventDefault();
         ev.stopPropagation();
-        toggleRevealFromLi(li, { refreshCombatDock: forceRefreshCombatDock, refreshNativeCombatTracker });
-    }, true);
-    game.socket?.on?.(`module.${MOD}`, (payload) => {
-        if (!payload || typeof payload !== "object")
-            return;
-        if (payload.op === "refreshByKeys") {
-            refreshByKeys(payload.keys || null);
-            return;
-        }
-        if (payload.op === "refreshCombatDock")
-            forceRefreshCombatDock({ full: !!payload.full });
-        if (payload.op === "refreshNativeTracker")
-            refreshNativeCombatTracker();
+        runAction(() => toggleRevealFromLi(li));
+    };
+    onEveryDocument(doc => {
+        doc.addEventListener("click", onToggle, true);
+        doc.addEventListener("keydown", onToggle, true);
     });
-    Hooks.on("updateSetting", (setting) => {
-        if (setting.key === `${MOD}.bsrNpcMaskDefault` || setting.key === `${MOD}.bsrNpcNameReplacement`) {
-            setTimeout(() => { refreshByKeys(null); forceRefreshCombatDock(); refreshNativeCombatTracker(); }, 50);
+    onSettingChange(key => {
+        if (key === `${MOD}.bsrNpcMaskDefault` || key === `${MOD}.bsrNpcNameReplacement`) {
+            setTimeout(() => { syncMaskingObservers(); refreshAllSurfaces(); }, 50);
         }
     });
-    setTimeout(() => { refreshByKeys(null); forceRefreshCombatDock(); refreshNativeCombatTracker(); }, 50);
+    setTimeout(refreshAllSurfaces, 50);
 });
 // ---- Token/Actor Update Hooks ----
 Hooks.on("updateToken", (token, diff) => {
@@ -150,17 +144,46 @@ Hooks.on("updateToken", (token, diff) => {
             refreshNativeCombatTracker();
         }
     }
-    catch { /* ignore */ }
+    catch (e) {
+        dbgWarn("npc-reveal | updateToken refresh failed", e);
+    }
 });
-Hooks.on("updateActor", (actor, diff) => {
+// The reveal flag lives on the token. When a revealed token is deleted, its cards would fall back to the placeholder
+// although players have already read the name, so one client marks those cards as revealed: the GM who deleted the
+// token, or the active GM when somebody else did.
+Hooks.on("deleteToken", (token, _options, userId) => {
+    try {
+        const responsible = game.users.get(userId)?.isGM ? userId : game.users.activeGM?.id;
+        if (responsible !== game.user?.id)
+            return;
+        if (token.getFlag?.(FLAG_SCOPE, FLAG_KEY_REVEALED) !== true)
+            return;
+        const sceneId = token.parent?.id;
+        const updates = [];
+        game.messages?.forEach((message) => {
+            const speaker = message.speaker;
+            if (speaker?.token !== token.id || (speaker.scene && sceneId && speaker.scene !== sceneId))
+                return;
+            if (message.getFlag?.(FLAG_SCOPE, FLAG_KEY_MESSAGE_REVEALED) === true)
+                return;
+            updates.push({ _id: message.id, [`flags.${FLAG_SCOPE}.${FLAG_KEY_MESSAGE_REVEALED}`]: true });
+        });
+        if (updates.length)
+            runAction(() => ChatMessage.updateDocuments(updates));
+    }
+    catch (e) {
+        dbgWarn("npc-reveal | keeping the reveal of a deleted token failed", e);
+    }
+});
+Hooks.on("updateActor", (_actor, diff) => {
     try {
         if (diff?.flags?.[FLAG_SCOPE] && Object.prototype.hasOwnProperty.call(diff.flags[FLAG_SCOPE], FLAG_KEY_PERM_REVEALED)) {
-            refreshByKeys(null);
-            forceRefreshCombatDock();
-            refreshNativeCombatTracker();
+            refreshAllSurfaces();
         }
     }
-    catch { /* ignore */ }
+    catch (e) {
+        dbgWarn("npc-reveal | updateActor refresh failed", e);
+    }
 });
 // ---- Native Combat Tracker Rendering ----
 Hooks.on("renderCombatTracker", (_app, html) => {
@@ -185,4 +208,3 @@ Hooks.on("renderCombatTracker", (_app, html) => {
 });
 // ---- Dock Integration ----
 registerDockPatch();
-registerDockHooks();

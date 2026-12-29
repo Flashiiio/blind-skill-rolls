@@ -1,37 +1,35 @@
 import { MOD } from "../constants.js";
-const ABILITY_ALIASES = Object.freeze({
-    str: "str",
-    strength: "str",
-    staerke: "str",
-    starke: "str",
-    dex: "dex",
-    dexterity: "dex",
-    geschicklichkeit: "dex",
-    con: "con",
-    constitution: "con",
-    konstitution: "con",
-    int: "int",
-    intelligence: "int",
-    intelligenz: "int",
-    wis: "wis",
-    wisdom: "wis",
-    weisheit: "wis",
-    cha: "cha",
-    charisma: "cha"
-});
-export const normalizeAbilityId = (value) => {
-    if (typeof value === "string") {
-        const key = value.trim().toLowerCase().normalize("NFD").replace(/\p{Diacritic}/gu, "");
-        return ABILITY_ALIASES[key] ?? null;
+/** Ability ids dnd5e knows in this world, including optional (honor, sanity) and custom abilities. */
+const configuredAbilities = () => {
+    try {
+        return CONFIG.DND5E?.abilities ?? {};
     }
+    catch {
+        return {};
+    }
+};
+function abilityIdFromText(value) {
+    if (typeof value !== "string")
+        return null;
+    const raw = value.trim();
+    const abilities = configuredAbilities();
+    if (Object.hasOwn(abilities, raw))
+        return raw;
+    const key = raw.toLowerCase();
+    return Object.hasOwn(abilities, key) ? key : null;
+}
+/**
+ * The ability id behind a value: an id of `CONFIG.DND5E.abilities` itself, or an object that names one in `id`,
+ * `key`, `value`, `abilityId`, or `ability`. Objects are read one level deep only.
+ */
+export const normalizeAbilityId = (value) => {
+    if (typeof value === "string")
+        return abilityIdFromText(value);
     if (!value || typeof value !== "object")
         return null;
     const source = value;
-    return normalizeAbilityId(source.id)
-        ?? normalizeAbilityId(source.key)
-        ?? normalizeAbilityId(source.value)
-        ?? normalizeAbilityId(source.abilityId)
-        ?? normalizeAbilityId(source.ability);
+    return abilityIdFromText(source.id) ?? abilityIdFromText(source.key) ?? abilityIdFromText(source.value)
+        ?? abilityIdFromText(source.abilityId) ?? abilityIdFromText(source.ability);
 };
 export const isAbilityChecksEnabled = () => {
     try {

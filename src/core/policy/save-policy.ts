@@ -1,4 +1,5 @@
 import { MOD } from "../constants.js";
+import { normalizeAbilityId } from "./ability-check-policy.js";
 
 export const isSavesEnabled = (): boolean => {
   try { return !!game.settings.get(MOD, "savesEnabled"); } catch { return false; }
@@ -6,13 +7,15 @@ export const isSavesEnabled = (): boolean => {
 
 export const isSaveBlind = (abilityId: string): boolean => {
   if (!isSavesEnabled()) return false;
-  if (typeof abilityId !== "string" || !abilityId) return false;
-  try { return !!game.settings.get(MOD, "save_" + abilityId); } catch { return false; }
+  const normalized = normalizeAbilityId(abilityId);
+  if (!normalized) return false;
+  try { return !!game.settings.get(MOD, "save_" + normalized); } catch { return false; }
 };
 
 export const isSavePrivate = (abilityId: string): boolean => {
   if (!isSavesEnabled()) return false;
-  if (typeof abilityId !== "string" || !abilityId) return false;
-  if (isSaveBlind(abilityId)) return false;
-  try { return !!game.settings.get(MOD, "save_" + abilityId + "_private"); } catch { return false; }
+  const normalized = normalizeAbilityId(abilityId);
+  if (!normalized) return false;
+  if (isSaveBlind(normalized)) return false;
+  try { return !!game.settings.get(MOD, "save_" + normalized + "_private"); } catch { return false; }
 };

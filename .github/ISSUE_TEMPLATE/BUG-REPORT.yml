@@ -48,7 +48,7 @@ body:
     attributes:
       label: Foundry VTT version
       description: Enter the exact Foundry VTT version.
-      placeholder: e.g. 13.350
+      placeholder: e.g. 14.371
     validations:
       required: true
 
@@ -56,7 +56,7 @@ body:
     attributes:
       label: Game system and version
       description: Enter the system name and version.
-      placeholder: e.g. dnd5e 5.1.9
+      placeholder: e.g. dnd5e 6.1.2
     validations:
       required: true
 
@@ -64,7 +64,22 @@ body:
     attributes:
       label: BSR version
       description: Enter the installed Blind Skill Rolls version.
-      placeholder: e.g. 1.2.1
+      placeholder: e.g. 1.4.4
+    validations:
+      required: true
+
+  - type: textarea
+    attributes:
+      label: Other active modules and versions
+      description: |
+        List the modules that were active when the issue occurred, with their versions.
+        Dice So Nice, MidiQOL, Combat Tracker Dock, and Tidy 5e Sheets change how BSR behaves, so always name them if they are active.
+        Write "none" if BSR was the only active module.
+      placeholder: |
+        Dice So Nice 7.0.1
+        MidiQOL 14.7.5
+        Combat Tracker Dock 5.1.1
+        Tidy 5e Sheets 15.3.0
     validations:
       required: true
 
@@ -73,6 +88,8 @@ body:
       label: Logs, screenshots, or troubleshooting output
       description: |
         Include any relevant console errors, warnings, screenshots, or BSR Troubleshooter output.
+
+        The troubleshooter export is a JSON file with more than logs: your BSR settings, a list of your modules with their versions, your browser's user agent, the MidiQOL configuration (if MidiQOL is active), the BSR log, and the console output captured while the troubleshooter was open. Issues are public, so look through the file before you attach it.
 
         Tip: You can also drag and drop images or log files into this field.
       placeholder: |

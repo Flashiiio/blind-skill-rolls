@@ -1,53 +1,26 @@
-import { MOD, BLIND, GMROLL } from "../core/constants.js";
-import { resolveSaveVisibility, buildMessageRecipients } from "../core/policy/roll-visibility.js";
+import { resolveSaveVisibility, applyHiddenNpcPrecedence, isHiddenNpcActor, isHiddenNpcSpeaker } from "../core/policy/roll-visibility.js";
 import { setPendingSave, peekPendingSave, clearPendingSave, clearPendingSavesForActor } from "../core/state/pending-save.js";
-import { setDsnPendingMode } from "../core/state/pending-dsn.js";
-import { setDsnRollMode } from "../core/policy/dsn-visibility.js";
-import { guardedHookOnce } from "../core/state/roll-config-guard.js";
-import { setRollConfigSelectBlind, setRollConfigSelectPrivate } from "../ui/roll-config-dialog.js";
 import { dbgWarn } from "../debug/logger.js";
-import { getRollMetadata } from "../core/policy/roll-classification.js";
-const SAVE_BLIND_NOTE_KEY = "BSR.Saves.Note.BlindGMRoll";
-const SAVE_BLIND_NOTE_FB = "This saving throw is configured for Blind GM Roll";
-const SAVE_PRIVATE_NOTE_KEY = "BSR.Saves.Note.PrivateGMRoll";
-const SAVE_PRIVATE_NOTE_FB = "This saving throw is configured for Private GM Roll";
-const resolveActorId = (cfg) => cfg?.subject?.id ?? cfg?.subject?.actor?.id ?? cfg?.actorId ?? null;
-const applyVisibilityToConfig = (config, abilityId, vis) => {
-    if (!vis.mode || !config || typeof config !== "object")
-        return;
-    config.rollMode = vis.mode;
-    if (config.dialog && typeof config.dialog === "object")
-        config.dialog.rollMode = vis.mode;
-    setPendingSave(abilityId, null, resolveActorId(config));
-    if (vis.mode === BLIND) {
-        guardedHookOnce("renderRollConfigurationDialog", (app, el) => setRollConfigSelectBlind(el ?? app?.element, SAVE_BLIND_NOTE_KEY, SAVE_BLIND_NOTE_FB));
-    }
-    else if (vis.mode === GMROLL) {
-        guardedHookOnce("renderRollConfigurationDialog", (app, el) => setRollConfigSelectPrivate(el ?? app?.element, SAVE_PRIVATE_NOTE_KEY, SAVE_PRIVATE_NOTE_FB));
-    }
-};
+import { getRollMetadata, hasHookName, isConcentrationMessage, resolveActorId, rollTypeOf } from "../core/policy/roll-classification.js";
+import { applyRollModeAfterDialog, enforceMessageVisibility, failClosed, lockRollModeInDialog, messageAuthorId, presetRollMode } from "./roll-enforcement.js";
+const SAVE_NOTES = { blind: "BSR.Saves.Note.BlindGMRoll", private: "BSR.Saves.Note.PrivateGMRoll" };
+/** Death saves and concentration rolls pass through the saving-throw hooks but are not governed by the save entries. */
+const isOwnRollPath = (cfg) => hasHookName(cfg, "deathSave", "concentration");
 const handleSavePreRoll = (hookLabel, cfg, dialog, message) => {
     try {
-        if (cfg?.hookNames?.includes("deathSave"))
+        if (isOwnRollPath(cfg))
             return;
         const key = cfg?.ability ?? cfg?.abilityId ?? null;
         if (!key)
             return;
-        const vis = resolveSaveVisibility(key);
+        const vis = applyHiddenNpcPrecedence(resolveSaveVisibility(key), isHiddenNpcActor(cfg?.subject));
         if (!vis.mode) {
             clearPendingSavesForActor(null, resolveActorId(cfg));
             return;
         }
-        applyVisibilityToConfig(cfg, key, vis);
-        if (message && typeof message === "object")
-            message.rollMode = vis.mode;
-        if (dialog && typeof dialog === "object") {
-            if (!dialog.options)
-                dialog.options = {};
-            if (!dialog.options.default)
-                dialog.options.default = {};
-            dialog.options.default.rollMode = vis.mode;
-        }
+        setPendingSave(key, null, resolveActorId(cfg));
+        lockRollModeInDialog(cfg, vis, SAVE_NOTES);
+        presetRollMode(dialog, message, vis.mode);
     }
     catch (e) {
         dbgWarn(hookLabel, e);
@@ -56,9 +29,9 @@ const handleSavePreRoll = (hookLabel, cfg, dialog, message) => {
 Hooks.on("dnd5e.preRollSavingThrowV2", (cfg, dialog, message) => {
     handleSavePreRoll("preRollSavingThrowV2", cfg, dialog, message);
 });
-Hooks.on("dnd5e.postSavingThrowRollConfiguration", (rolls, config, dialog, message) => {
+Hooks.on("dnd5e.postSavingThrowRollConfiguration", (rolls, config, _dialog, message) => {
     try {
-        if (config?.hookNames?.includes("deathSave"))
+        if (isOwnRollPath(config))
             return;
         const key = config?.ability ?? config?.abilityId
             ?? rolls?.[0]?.data?.ability ?? rolls?.[0]?.options?.ability
@@ -66,38 +39,37 @@ Hooks.on("dnd5e.postSavingThrowRollConfiguration", (rolls, config, dialog, messa
             ?? peekPendingSave(null, resolveActorId(config));
         if (!key)
             return;
-        const vis = resolveSaveVisibility(key);
+        const vis = applyHiddenNpcPrecedence(resolveSaveVisibility(key), isHiddenNpcActor(config?.subject));
         if (!vis.mode) {
             clearPendingSavesForActor(null, resolveActorId(config));
             return;
         }
-        if (message && typeof message === "object")
-            message.rollMode = vis.mode;
-        if (Array.isArray(rolls))
-            for (const roll of rolls) {
-                if (roll?.options)
-                    setDsnRollMode(roll, vis.mode);
-            }
+        applyRollModeAfterDialog(rolls, message, vis.mode);
         setPendingSave(key, null, resolveActorId(config));
     }
     catch (e) {
         dbgWarn("postSavingThrowRollConfiguration", e);
     }
 });
-Hooks.on("preCreateChatMessage", (msg, data, options, userId) => {
+Hooks.on("preCreateChatMessage", (msg, data, _options, userId) => {
+    let recognised = false;
     try {
         const metadata = getRollMetadata(data);
         const docMetadata = getRollMetadata(msg);
         if (metadata.skill || docMetadata.skill || metadata.tool || docMetadata.tool)
             return;
-        const author = userId ?? data?.author ?? msg?.author?.id ?? game.user?.id;
-        const authorId = typeof author === "object" ? author.id : author;
+        if (isConcentrationMessage(msg) || isConcentrationMessage(data))
+            return;
+        const authorId = messageAuthorId(msg, data, userId);
         const actorId = msg?.speaker?.actor ?? data?.speaker?.actor ?? null;
         const effectiveRollType = metadata.type ?? docMetadata.type;
         if (effectiveRollType && effectiveRollType !== "save")
             return;
-        if (!effectiveRollType && !peekPendingSave(authorId, actorId))
+        // A pending save only completes a message whose roll dnd5e built as a save. Plain chat text, whispers, and rolls
+        // from other sources (a typed formula, a table draw, a macro) keep their recipients.
+        if (!effectiveRollType && (rollTypeOf(msg) !== "save" || !peekPendingSave(authorId, actorId)))
             return;
+        recognised = true;
         let key = metadata.ability ?? docMetadata.ability;
         if (!key) {
             try {
@@ -115,25 +87,16 @@ Hooks.on("preCreateChatMessage", (msg, data, options, userId) => {
             key = peekPendingSave(authorId, actorId);
         if (!key)
             return;
-        const vis = resolveSaveVisibility(key);
+        const vis = applyHiddenNpcPrecedence(resolveSaveVisibility(key), isHiddenNpcSpeaker(msg?.speaker ?? data?.speaker));
         if (!vis.mode)
             return;
-        const recipients = buildMessageRecipients(vis.mode, authorId);
-        msg.updateSource({ blind: recipients.blind, whisper: recipients.whisper });
-        msg.updateSource({ [`flags.${MOD}.rollKind`]: "save" });
-        if (recipients.bsrBlind) {
-            msg.updateSource({ [`flags.${MOD}.bsrBlind`]: true });
-        }
-        if (recipients.bsrPrivate) {
-            msg.updateSource({ [`flags.${MOD}.bsrPrivate`]: true });
-        }
-        if (vis.mode === BLIND)
-            setDsnPendingMode('blind');
-        else if (vis.mode === GMROLL)
-            setDsnPendingMode('private');
+        enforceMessageVisibility(msg, vis.mode, authorId, "save");
         clearPendingSave(key, authorId, actorId);
     }
     catch (e) {
-        dbgWarn("preCreateChatMessage (saves)", e);
+        if (recognised)
+            failClosed(msg, "preCreateChatMessage (saves)", e);
+        else
+            dbgWarn("preCreateChatMessage (saves)", e);
     }
 });

@@ -1,14 +1,12 @@
 import { MOD } from "../constants.js";
 import { dbgDebug, dbgWarn } from "../../debug/logger.js";
+import { isDesignatedSettingsWriter } from "./setting-events.js";
 const DSN_MOD = "dice-so-nice";
 const DSN_KEY = "showGhostDice";
 const LEGACY_BSR_GHOST_MODE_KEY = `${MOD}.dsnGhostDiceMode`;
 const FORCED_GHOST_MODE = "2";
+/** Called on the designated settings writer while Dice So Nice is active. */
 async function setDsnGhost() {
-    if (!game.user?.isGM)
-        return;
-    if (!game.modules.get(DSN_MOD)?.active)
-        return;
     const cur = String(game.settings.get(DSN_MOD, DSN_KEY));
     if (cur === FORCED_GHOST_MODE)
         return;
@@ -16,8 +14,6 @@ async function setDsnGhost() {
 }
 async function deleteLegacyBsrGhostModeSetting() {
     try {
-        if (!game.user?.isGM)
-            return;
         const worldSettings = game.settings.storage?.get?.("world");
         const legacy = worldSettings?.getSetting?.(LEGACY_BSR_GHOST_MODE_KEY, null);
         if (!legacy)
@@ -31,7 +27,7 @@ async function deleteLegacyBsrGhostModeSetting() {
 }
 Hooks.once("ready", async () => {
     try {
-        if (!game.user?.isGM)
+        if (!isDesignatedSettingsWriter())
             return;
         await deleteLegacyBsrGhostModeSetting();
         if (!game.modules.get(DSN_MOD)?.active)

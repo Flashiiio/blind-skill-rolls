@@ -4,44 +4,39 @@
    Sections:
    1. Chat Visibility
    2. Shared UI Components
-   3. Settings UI – Main Page
-   4. Settings UI – Injected Controls
-   5. Settings UI – Skill & Save Grid
-   6. Roll-Config Dialog
-   7. NPC Reveal & Combat Tracker
-   8. Troubleshooter / Debug UI
+   3. Settings UI – Skill & Save Grid
+   4. Roll-Config Dialog
+   5. NPC Reveal & Combat Tracker
+   6. Troubleshooter / Debug UI
    ================================================================= */
 
 /* =========================
    1. Chat Visibility
    ========================= */
 
-/* Hidden messages are fully collapsed for non-GM users */
-.hidden_msg {
-   display: none !important;
-   visibility: hidden !important;
-   width: 0 !important;
-   height: 0 !important;
-   margin: 0 !important;
-   padding: 0 !important;
-   border: 0 !important;
-   overflow: hidden !important;
+/* A player's own blind roll card that the matching "hide from the roller" option keeps from that player. */
+.bsr-hidden-msg {
+  display: none !important;
 }
 
-/* GM sees hidden messages with a visual indicator */
-html[data-bsr-gm="1"] .chat-message.hidden_msg {
-  display: flex !important;
-  visibility: visible !important;
-  width: auto !important;
-  height: auto !important;
-  margin: revert !important;
-  padding: revert !important;
-  border: 2px solid rgba(255,0,0,0.3) !important;
-  overflow: visible !important;
-  position: relative !important;
+/* Secret cards stay hidden on player clients until BSR releases them (data-bsr-visible); the root element carries
+   data-bsr-hide there. A released card gets no display rule, so another module can still hide it. A card BSR hides
+   itself carries data-bsr-hidden. */
+html[data-bsr-hide="1"] li.chat-message.whisper:not([data-bsr-visible="1"]),
+html[data-bsr-hide="1"] li.chat-message.blind:not([data-bsr-visible="1"]),
+li.chat-message[data-bsr-hidden="1"] {
+  display: none !important;
 }
 
-html[data-bsr-gm="1"] .chat-message.hidden_msg::before {
+/* GM marker: this blind roll card is hidden from the player who rolled it.
+   The class is only set on GM clients; ::after is used because ::before is reset by the custom card color rules. */
+.chat-message.bsr-hidden-from-roller {
+  position: relative;
+  padding-top: 20px;
+  border-color: rgba(255,0,0,0.3) !important;
+}
+
+.chat-message.bsr-hidden-from-roller::after {
   content: attr(data-bsr-hidden-label);
   position: absolute;
   top: -2px;
@@ -51,8 +46,30 @@ html[data-bsr-gm="1"] .chat-message.hidden_msg::before {
   padding: 2px 6px;
   font-size: 10px;
   font-weight: bold;
+  line-height: 1.3;
   border-radius: 3px;
   z-index: 10;
+  pointer-events: none;
+}
+
+/* Custom chat card colors (client settings). chat-card-colors.ts sets the two variables and the body class.
+   The rules stay in this stylesheet on purpose: Foundry loads it in the CSS layer "modules", where an !important
+   rule outranks every !important rule of a stylesheet a module adds at runtime without a layer (UI overhauls). */
+body.bsr-card-colors .chat-message.whisper {
+  background-color: var(--bsr-private-card-color) !important;
+  background-image: none !important;
+}
+
+body.bsr-card-colors .chat-message.blind {
+  background-color: var(--bsr-blind-card-color) !important;
+  background-image: none !important;
+}
+
+body.bsr-card-colors .chat-message.whisper::before,
+body.bsr-card-colors .chat-message.blind::before {
+  background: none !important;
+  mix-blend-mode: normal !important;
+  filter: none !important;
 }
 
 /* =========================
@@ -135,7 +152,7 @@ html[data-bsr-gm="1"] .chat-message.hidden_msg::before {
 /* --- Hint / help text --- */
 .bsr-hint {
   font-size: 0.84em;
-  opacity: 0.6;
+  /* The muted color comes from the window theme (--bsr-text-muted); no opacity on top, it would cost the contrast. */
   margin: 0;
   padding: 0;
   line-height: 1.4;
@@ -231,14 +248,6 @@ html[data-bsr-gm="1"] .chat-message.hidden_msg::before {
   opacity: 0.7;
 }
 
-/* --- Divider --- */
-.bsr-divider {
-  border: none;
-  border-top: 1px solid var(--bsr-border, #ccc);
-  opacity: 0.4;
-  margin: 0;
-}
-
 /* --- In-card section label (light sub-heading within a card body) --- */
 .bsr-section-label {
   display: flex;
@@ -258,73 +267,7 @@ html[data-bsr-gm="1"] .chat-message.hidden_msg::before {
 }
 
 /* =========================
-   3. Settings UI – Main Page
-   ========================= */
-
-/* Each submenu entry: stacked layout with separator */
-.bsr-main-settings .form-group.submenu {
-  display: flex;
-  flex-direction: column;
-  padding-bottom: 0.85rem;
-  margin-bottom: 0.85rem;
-  border-bottom: 1px solid rgba(128,128,128,0.2);
-}
-.bsr-main-settings .form-group.submenu:last-child {
-  border-bottom: none;
-  margin-bottom: 0;
-  padding-bottom: 0;
-}
-
-/* Hide the native label heading — button already carries the name */
-.bsr-main-settings .form-group.submenu > label:first-child {
-  display: none;
-}
-
-/* Full-width button, left-aligned with icon */
-.bsr-main-settings .form-group.submenu .form-fields {
-  width: 100%;
-}
-.bsr-main-settings .form-group.submenu button {
-  width: 100%;
-  text-align: left;
-  justify-content: flex-start;
-  gap: 0.45rem;
-  padding: 0.5rem 0.75rem;
-  font-weight: 500;
-  font-size: 0.95em;
-}
-
-/* Hint / description below button */
-.bsr-main-settings .form-group.submenu .notes {
-  margin-top: 0.35rem;
-  font-size: 0.84em;
-  opacity: 0.6;
-  padding-left: 0.15rem;
-  line-height: 1.4;
-}
-
-/* =========================
-   4. Settings UI – Injected Controls
-   ========================= */
-
-.bsr-inject {
-  margin-top: 0.75rem;
-}
-.bsr-inject__legend {
-  font-weight: 600;
-}
-.bsr-inject__divider {
-  margin: 0.6rem 0;
-}
-.bsr-inject__npc-repl {
-  margin-top: 0.35rem;
-}
-.bsr-inject__npc-repl .bsr-form-group__label {
-  min-width: 14rem;
-}
-
-/* =========================
-   5. Settings UI – Skill & Save Grid
+   3. Settings UI – Skill & Save Grid
    ========================= */
 
 .bsr-skill-grid {
@@ -361,12 +304,9 @@ html[data-bsr-gm="1"] .chat-message.hidden_msg::before {
 }
 
 /* =========================
-   6. Roll-Config Dialog
+   4. Roll-Config Dialog
    ========================= */
 
-.bsr-rollmode--locked {
-  cursor: not-allowed;
-}
 select.bsr-rollmode--locked[aria-disabled="true"] {
   display: none !important;
 }
@@ -394,18 +334,32 @@ select.bsr-rollmode--locked[aria-disabled="true"] {
 .dnd5e2 .bsr-rollmode-note {
   font-size: 0.9em !important;
 }
+/* The note and badge colors follow the nearest themed ancestor (window or interface), so they keep enough
+   contrast on light and on dark backgrounds. */
+.theme-light {
+  --bsr-note-blind: #b3261e;
+  --bsr-note-private: #8a5300;
+  --bsr-badge-revealed: #256b29;
+  --bsr-badge-perm: #0b6e99;
+}
+.theme-dark {
+  --bsr-note-blind: #ff6b6b;
+  --bsr-note-private: #f0a030;
+  --bsr-badge-revealed: #4caf50;
+  --bsr-badge-perm: #4fc3f7;
+}
 .bsr-rollmode-note--blind {
-  color: #ff6b6b;
+  color: var(--bsr-note-blind, #ff6b6b);
 }
 .bsr-rollmode-note--private {
-  color: #f0a030;
+  color: var(--bsr-note-private, #f0a030);
 }
 
 /* Revealed-to-roller badge on chat messages */
 .bsr-revealed-badge {
   margin-right: 0.25rem;
   font-size: 0.8em;
-  color: #4caf50;
+  color: var(--bsr-badge-revealed, #4caf50);
   font-style: italic;
 }
 
@@ -415,12 +369,12 @@ select.bsr-rollmode--locked[aria-disabled="true"] {
 }
 
 /* =========================
-   7. NPC Reveal & Combat Tracker
+   5. NPC Reveal & Combat Tracker
    ========================= */
 
 /* Permanent reveal badge on chat messages */
 .bsr-perm-badge {
-  color: #4fc3f7;
+  color: var(--bsr-badge-perm, #4fc3f7);
   font-size: 0.75em;
   margin-left: 0.3em;
   vertical-align: middle;
@@ -444,7 +398,7 @@ select.bsr-rollmode--locked[aria-disabled="true"] {
 }
 
 /* =========================
-   8. Troubleshooter / Debug UI
+   6. Troubleshooter / Debug UI
    ========================= */
 
 #bsr-troubleshooter > .window-content {
@@ -593,7 +547,7 @@ select.bsr-rollmode--locked[aria-disabled="true"] {
   font-weight: 600;
   line-height: 1.5;
 }
-.bsr-ts__badge--active { background: rgba(76,175,80,0.18); color: #66bb6a; }
+.bsr-ts__badge--active { background: rgba(76,175,80,0.18); color: var(--bsr-badge-active, #2e7d32); }
 .bsr-ts__badge--inactive { opacity: 0.5; }
 
 /* Debug mode control in footer */
@@ -617,7 +571,6 @@ select.bsr-rollmode--locked[aria-disabled="true"] {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono","Courier New", monospace;
   font-size: 0.92em;
 }
-.bsr-ts__hiddenJson { display: none; }
 
 /* Column width classes for troubleshooter tables */
 .bsr-ts__col--time    { width: 150px; }

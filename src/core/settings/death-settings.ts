@@ -1,30 +1,36 @@
-import { MOD } from "../constants.js";
+import { MOD, DEATH_MODE_BLIND, DEATH_MODE_PRIVATE, DEATH_MODE_PUBLIC, DEATH_MODES } from "../constants.js";
+import { readDeathSaveMode } from "../policy/roll-visibility.js";
 import { applyThemeToElement } from "../../ui/theme.js";
-import { L, getSetting } from "../../ui/settings-helpers.js";
+import { L, getSetting, assertGmMayOpen, bindSettingsForm, setMany } from "../../ui/settings-helpers.js";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
 Hooks.once("init", () => {
   game.settings.register(MOD, "bsrDeathSavesMode", {
-    name:  L("BSR.DeathSaves.Settings.Mode.Name", "Death save visibility"),
-    hint:  L("BSR.DeathSaves.Settings.Mode.Hint", "Controls who can see death save rolls: everyone, the roller and GM, or GM only."),
-    scope: "world", config: false, restricted: true, type: String, default: "blindroll"
+    name:  "BSR.DeathSaves.Settings.Mode.Name",
+    hint:  "BSR.DeathSaves.Settings.Mode.Hint",
+    scope: "world", config: false, type: String, default: DEATH_MODE_BLIND,
+    choices: {
+      [DEATH_MODE_PUBLIC]: "BSR.DeathSaves.Option.Public",
+      [DEATH_MODE_PRIVATE]: "BSR.DeathSaves.Option.PrivateRoll",
+      [DEATH_MODE_BLIND]: "BSR.DeathSaves.Option.BlindRoll"
+    }
   });
   game.settings.register(MOD, "blindRollersDeathSaveChat", {
-    name:  L("BSR.DeathSaves.Settings.HideFromRoller.Name", "Hide blind death saves from the roller"),
-    hint:  L("BSR.DeathSaves.Settings.HideFromRoller.Hint", "When enabled, players cannot see their own blind death save messages in chat."),
+    name:  "BSR.DeathSaves.Settings.HideFromRoller.Name",
+    hint:  "BSR.DeathSaves.Settings.HideFromRoller.Hint",
     scope: "world", config: false, type: Boolean, default: true
   });
 
   class BSRMenuDeathSaves extends HandlebarsApplicationMixin(ApplicationV2) {
+    _canRender(): void { assertGmMayOpen(); }
     static DEFAULT_OPTIONS = {
       id: "bsr-death-saves-config",
       classes: ["bsr-death-dialog", "bsr-theme"],
-      window: { title: L("BSR.DeathSaves.Title", "Death Saves"), icon: "fa-solid fa-heart-pulse", resizable: true },
+      window: { title: "BSR.DeathSaves.Title", icon: "fa-solid fa-heart-pulse", resizable: true },
       position: { width: 720, height: "auto" as const },
       actions: {
-        save:   (BSRMenuDeathSaves.prototype as any)._onSaveAction,
-        cancel: (BSRMenuDeathSaves.prototype as any)._onCancelAction
+        cancel: BSRMenuDeathSaves.prototype._onCancelAction
       }
     };
 
@@ -34,26 +40,27 @@ Hooks.once("init", () => {
 
     async _prepareContext(options: Record<string, unknown>): Promise<Record<string, unknown>> {
       const context = await super._prepareContext(options);
-      const mode = String(getSetting<string>("bsrDeathSavesMode", "blindroll")).toLowerCase();
+      // The same reading as the roll policy: a stored value outside the three options counts as Blind GM and shows as such.
+      const mode = readDeathSaveMode();
       return {
         ...context,
-        mode,
-        modePublic:  mode === "public",
-        modePrivate: mode === "privatroll",
-        modeBlind:   mode === "blindroll",
+        modePublic:  mode === DEATH_MODE_PUBLIC,
+        modePrivate: mode === DEATH_MODE_PRIVATE,
+        modeBlind:   mode === DEATH_MODE_BLIND,
+        values: { public: DEATH_MODE_PUBLIC, private: DEATH_MODE_PRIVATE, blind: DEATH_MODE_BLIND },
         blindRollersDeathSaveChat: !!getSetting<boolean>("blindRollersDeathSaveChat", true),
         labels: {
-          deathSaves:            L("BSR.DeathSaves.Section.DeathSaves", "Death Saves"),
-          modeHint:              L("BSR.DeathSaves.Settings.Mode.Hint", "Controls who can see death save rolls: everyone, the roller and GM, or GM only."),
-          modeName:              L("BSR.DeathSaves.Settings.Mode.Name", "Death save visibility"),
-          modePublic:            L("BSR.DeathSaves.Option.Public", "Public (visible to everyone)"),
-          modePrivate:           L("BSR.DeathSaves.Option.PrivateRoll", "Private GM Roll (visible to roller and GM)"),
-          modeBlind:             L("BSR.DeathSaves.Option.BlindRoll", "Blind GM Roll (visible to GM only)"),
-          blindRollersChatLegend: L("BSR.DeathSaves.Section.HiddenChats", "Hide Death Save Messages From the Roller"),
-          blindRollersChatName:  L("BSR.DeathSaves.Settings.HideFromRoller.Name", "Hide blind death saves from the roller"),
-          blindRollersChatHint:  L("BSR.DeathSaves.Settings.HideFromRoller.Hint", "When enabled, players cannot see their own blind death save messages in chat."),
-          cancel: L("BSR.Common.Button.Cancel", "Cancel"),
-          save:   L("BSR.Common.Button.Save", "Save")
+          deathSaves:            L("BSR.DeathSaves.Section.DeathSaves"),
+          modeHint:              L("BSR.DeathSaves.Settings.Mode.Hint"),
+          modeName:              L("BSR.DeathSaves.Settings.Mode.Name"),
+          modePublic:            L("BSR.DeathSaves.Option.Public"),
+          modePrivate:           L("BSR.DeathSaves.Option.PrivateRoll"),
+          modeBlind:             L("BSR.DeathSaves.Option.BlindRoll"),
+          blindRollersChatLegend: L("BSR.DeathSaves.Section.HiddenChats"),
+          blindRollersChatName:  L("BSR.DeathSaves.Settings.HideFromRoller.Name"),
+          blindRollersChatHint:  L("BSR.DeathSaves.Settings.HideFromRoller.Hint"),
+          cancel: L("BSR.Common.Button.Cancel"),
+          save:   L("BSR.Common.Button.Save")
         }
       };
     }
@@ -61,27 +68,16 @@ Hooks.once("init", () => {
     _onRender(context: Record<string, unknown>, options: Record<string, unknown>): void {
       super._onRender(context, options);
       applyThemeToElement(this.element);
-      const form = this.element.querySelector("form");
-      if (form) form.addEventListener("submit", (ev: Event) => { ev.preventDefault(); this.#onSave(ev); });
+      bindSettingsForm(this, "death-settings", async fd => {
+        const mode = String(fd.dsMode ?? "");
+        await setMany([
+          ["bsrDeathSavesMode", DEATH_MODES.includes(mode) ? mode : DEATH_MODE_BLIND],
+          ["blindRollersDeathSaveChat", !!fd.blindRollersDeathSaveChat]
+        ]);
+      });
     }
 
-    async #onSave(event: Event | { target: { form: HTMLFormElement | null; closest: (sel: string) => HTMLFormElement | null } }): Promise<void> {
-      try {
-        const target = (event as Event).target as HTMLElement | null;
-        const form = (target as HTMLFormElement)?.tagName === "FORM"
-          ? target as HTMLFormElement
-          : (target as HTMLElement)?.closest?.("form") as HTMLFormElement | null
-            ?? ((event as any).target?.form as HTMLFormElement | null);
-        if (!form) return;
-        const fd: Record<string, any> = new foundry.applications.ux.FormDataExtended(form).object;
-        await game.settings.set(MOD, "bsrDeathSavesMode",         fd.dsMode || "blindroll");
-        await game.settings.set(MOD, "blindRollersDeathSaveChat", !!fd.blindRollersDeathSaveChat);
-      } catch { /* ignore */ }
-      this.close();
-    }
-
-    async _onSaveAction(): Promise<void>   { await this.#onSave({ target: { form: this.element.querySelector("form"), closest: () => this.element.querySelector("form") } }); }
-    async _onCancelAction(): Promise<void> { this.close(); }
+    _onCancelAction(): void { void this.close(); }
   }
 
   game.settings.registerMenu(MOD, "menuDeathSaves", { name: "BSR.DeathSaves.Title", label: "BSR.DeathSaves.Button.Open", hint: "BSR.DeathSaves.Note.MenuHint", icon: "fa-solid fa-heart-pulse", type: BSRMenuDeathSaves, restricted: true });

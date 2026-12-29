@@ -19,6 +19,7 @@
         <input type="checkbox" name="blindRollersChat" {{#if blindRollersChat}}checked{{/if}}>
         <span>{{labels.blindRollersChatName}}</span>
       </label>
+      <p class="bsr-hint">{{labels.blindRollersChatHint}}</p>
       <div class="bsr-skill-grid">
         <strong></strong>
         <strong class="bsr-skill-grid__colhdr">{{labels.blind}}</strong>
@@ -29,13 +30,13 @@
         <strong class="bsr-skill-grid__colhdr">{{labels.private}}</strong>
         {{#each skillGridRows}}
           <span class="bsr-skill-grid__name">{{left.label}}</span>
-          <label class="bsr-skill-grid__cb"><input type="checkbox" data-skill="{{left.key}}" data-mode="blind" {{#if left.blind}}checked{{/if}} {{#if left.private}}disabled{{/if}}></label>
-          <label class="bsr-skill-grid__cb"><input type="checkbox" data-skill="{{left.key}}" data-mode="private" {{#if left.private}}checked{{/if}} {{#if left.blind}}disabled{{/if}}></label>
+          <label class="bsr-skill-grid__cb"><input type="checkbox" data-skill="{{left.key}}" data-mode="blind" aria-label="{{left.label}} – {{@root.labels.blind}}" {{#if left.blind}}checked{{/if}} {{#if left.private}}disabled{{/if}}></label>
+          <label class="bsr-skill-grid__cb"><input type="checkbox" data-skill="{{left.key}}" data-mode="private" aria-label="{{left.label}} – {{@root.labels.private}}" {{#if left.private}}checked{{/if}} {{#if left.blind}}disabled{{/if}}></label>
           <span class="bsr-skill-grid__sep"></span>
           {{#if right}}
             <span class="bsr-skill-grid__name">{{right.label}}</span>
-            <label class="bsr-skill-grid__cb"><input type="checkbox" data-skill="{{right.key}}" data-mode="blind" {{#if right.blind}}checked{{/if}} {{#if right.private}}disabled{{/if}}></label>
-            <label class="bsr-skill-grid__cb"><input type="checkbox" data-skill="{{right.key}}" data-mode="private" {{#if right.private}}checked{{/if}} {{#if right.blind}}disabled{{/if}}></label>
+            <label class="bsr-skill-grid__cb"><input type="checkbox" data-skill="{{right.key}}" data-mode="blind" aria-label="{{right.label}} – {{@root.labels.blind}}" {{#if right.blind}}checked{{/if}} {{#if right.private}}disabled{{/if}}></label>
+            <label class="bsr-skill-grid__cb"><input type="checkbox" data-skill="{{right.key}}" data-mode="private" aria-label="{{right.label}} – {{@root.labels.private}}" {{#if right.private}}checked{{/if}} {{#if right.blind}}disabled{{/if}}></label>
           {{else}}
             <span></span><span></span><span></span>
           {{/if}}
@@ -61,6 +62,7 @@
         <input type="checkbox" name="blindRollersAbilityChat" {{#if blindRollersAbilityChat}}checked{{/if}}>
         <span>{{labels.blindRollersAbilityChatName}}</span>
       </label>
+      <p class="bsr-hint">{{labels.blindRollersAbilityChatHint}}</p>
       <div class="bsr-skill-grid">
         <strong></strong>
         <strong class="bsr-skill-grid__colhdr">{{labels.blind}}</strong>
@@ -71,13 +73,13 @@
         <strong class="bsr-skill-grid__colhdr">{{labels.private}}</strong>
         {{#each abilityGridRows}}
           <span class="bsr-skill-grid__name">{{left.label}}</span>
-          <label class="bsr-skill-grid__cb"><input type="checkbox" data-ability="{{left.key}}" data-mode="blind" {{#if left.blind}}checked{{/if}} {{#if left.private}}disabled{{/if}}></label>
-          <label class="bsr-skill-grid__cb"><input type="checkbox" data-ability="{{left.key}}" data-mode="private" {{#if left.private}}checked{{/if}} {{#if left.blind}}disabled{{/if}}></label>
+          <label class="bsr-skill-grid__cb"><input type="checkbox" data-ability="{{left.key}}" data-mode="blind" aria-label="{{left.label}} – {{@root.labels.blind}}" {{#if left.blind}}checked{{/if}} {{#if left.private}}disabled{{/if}}></label>
+          <label class="bsr-skill-grid__cb"><input type="checkbox" data-ability="{{left.key}}" data-mode="private" aria-label="{{left.label}} – {{@root.labels.private}}" {{#if left.private}}checked{{/if}} {{#if left.blind}}disabled{{/if}}></label>
           <span class="bsr-skill-grid__sep"></span>
           {{#if right}}
             <span class="bsr-skill-grid__name">{{right.label}}</span>
-            <label class="bsr-skill-grid__cb"><input type="checkbox" data-ability="{{right.key}}" data-mode="blind" {{#if right.blind}}checked{{/if}} {{#if right.private}}disabled{{/if}}></label>
-            <label class="bsr-skill-grid__cb"><input type="checkbox" data-ability="{{right.key}}" data-mode="private" {{#if right.private}}checked{{/if}} {{#if right.blind}}disabled{{/if}}></label>
+            <label class="bsr-skill-grid__cb"><input type="checkbox" data-ability="{{right.key}}" data-mode="blind" aria-label="{{right.label}} – {{@root.labels.blind}}" {{#if right.blind}}checked{{/if}} {{#if right.private}}disabled{{/if}}></label>
+            <label class="bsr-skill-grid__cb"><input type="checkbox" data-ability="{{right.key}}" data-mode="private" aria-label="{{right.label}} – {{@root.labels.private}}" {{#if right.private}}checked{{/if}} {{#if right.blind}}disabled{{/if}}></label>
           {{else}}
             <span></span><span></span><span></span>
           {{/if}}
@@ -103,6 +105,7 @@
         <input type="checkbox" name="blindRollersSaveChat" {{#if blindRollersSaveChat}}checked{{/if}}>
         <span>{{labels.blindRollersSaveChatName}}</span>
       </label>
+      <p class="bsr-hint">{{labels.blindRollersSaveChatHint}}</p>
       <div class="bsr-skill-grid">
         <strong></strong>
         <strong class="bsr-skill-grid__colhdr">{{labels.blind}}</strong>
@@ -113,13 +116,13 @@
         <strong class="bsr-skill-grid__colhdr">{{labels.private}}</strong>
         {{#each saveGridRows}}
           <span class="bsr-skill-grid__name">{{left.label}}</span>
-          <label class="bsr-skill-grid__cb"><input type="checkbox" data-save="{{left.key}}" data-mode="blind" {{#if left.blind}}checked{{/if}} {{#if left.private}}disabled{{/if}}></label>
-          <label class="bsr-skill-grid__cb"><input type="checkbox" data-save="{{left.key}}" data-mode="private" {{#if left.private}}checked{{/if}} {{#if left.blind}}disabled{{/if}}></label>
+          <label class="bsr-skill-grid__cb"><input type="checkbox" data-save="{{left.key}}" data-mode="blind" aria-label="{{left.label}} – {{@root.labels.blind}}" {{#if left.blind}}checked{{/if}} {{#if left.private}}disabled{{/if}}></label>
+          <label class="bsr-skill-grid__cb"><input type="checkbox" data-save="{{left.key}}" data-mode="private" aria-label="{{left.label}} – {{@root.labels.private}}" {{#if left.private}}checked{{/if}} {{#if left.blind}}disabled{{/if}}></label>
           <span class="bsr-skill-grid__sep"></span>
           {{#if right}}
             <span class="bsr-skill-grid__name">{{right.label}}</span>
-            <label class="bsr-skill-grid__cb"><input type="checkbox" data-save="{{right.key}}" data-mode="blind" {{#if right.blind}}checked{{/if}} {{#if right.private}}disabled{{/if}}></label>
-            <label class="bsr-skill-grid__cb"><input type="checkbox" data-save="{{right.key}}" data-mode="private" {{#if right.private}}checked{{/if}} {{#if right.blind}}disabled{{/if}}></label>
+            <label class="bsr-skill-grid__cb"><input type="checkbox" data-save="{{right.key}}" data-mode="blind" aria-label="{{right.label}} – {{@root.labels.blind}}" {{#if right.blind}}checked{{/if}} {{#if right.private}}disabled{{/if}}></label>
+            <label class="bsr-skill-grid__cb"><input type="checkbox" data-save="{{right.key}}" data-mode="private" aria-label="{{right.label}} – {{@root.labels.private}}" {{#if right.private}}checked{{/if}} {{#if right.blind}}disabled{{/if}}></label>
           {{else}}
             <span></span><span></span><span></span>
           {{/if}}
@@ -130,6 +133,6 @@
 
   <footer class="bsr-footer">
     <button type="button" class="bsr-btn" data-action="cancel">{{labels.cancel}}</button>
-    <button type="submit" class="bsr-btn bsr-btn-primary" data-action="save">{{labels.save}}</button>
+    <button type="submit" class="bsr-btn bsr-btn-primary">{{labels.save}}</button>
   </footer>
 </form>

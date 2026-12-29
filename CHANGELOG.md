@@ -1,13 +1,52 @@
+# Blind Skill Rolls – Changelog
+
 ## [Unreleased]
 
--
+## [1.4.4] - 2026-12-29
 
+### Added
+- GMs now see a red border and the label "Hidden from the roller" on blind roll cards hidden from the player who rolled.
+
+### Changed
+- GMs always roll blind for hidden NPC tokens, regardless of other roll settings.
+- "Strip roll details from public GM rolls" now also hides natural 1 and 20 indicators, roll formulas, and individual dice results. The total stays visible.
+- Dice So Nice now shows ghost dice to players who cannot see the details of public GM rolls.
+- For private death saves, only GMs and character owners can see the success and failure counters.
+- The former "Public" setting for death saves now lets the roller choose the roll mode. Public remains the default.
+- BSR no longer applies ability check settings to initiative or saving throw settings to concentration rolls.
+- Improved NPC name masking in chat, the combat tracker, and Combat Tracker Dock.
+- Muting other players' secret rolls now affects only dice sounds.
+- Improved settings synchronization with MidiQOL.
+- Improved the user interface, accessibility, translations, and diagnostic tools.
+- Verified compatibility with Foundry VTT 14.371 and dnd5e 6.1.2.
+
+### Fixed
+- With Dice So Nice, the dice of another player's secret roll that are shown as ghost dice stay muted until they have come to rest. Before, a die that rolled for longer than 2.5 seconds could still be heard.
+- Fixed cases where secret rolls and whispers appeared in chat for players outside the intended audience.
+- Canceling a roll no longer changes the visibility of subsequent rolls or the recipients of chat messages.
+- Fixed roll dialogs applying an incorrect or outdated roll mode.
+- Fixed cases where Dice So Nice animations revealed secret roll results.
+- "Reveal to roller" now shows the result to the intended player when MidiQOL is active.
+- Settings now take effect the first time they are saved.
+- Fixed duplicate chat cards, missed updates, and cards remaining in chat after deletion.
+- Fixed errors when masking and revealing NPC names.
+- Fixed chat visibility and NPC name controls in chat popouts and detached browser windows.
+- Fixed additional bugs and improved stability.
+
+### Security
+- Improved protection against accidental disclosure of secret roll results when processing fails.
+- Restricted GM-only settings and diagnostic tools to GMs with permission to modify configuration settings.
+- Reduced the amount of personal information included in diagnostic exports.
+
+### Migration
+- Existing skill settings migrate automatically when a GM with permission to modify settings first loads the world. No reconfiguration is required.
+- Custom macros, CSS, and module integrations that rely on BSR internals may need updates. Skill setting keys now use the `skill_` prefix.
 
 ## [1.4.3] - 2026-11-06
 
 ### Changed
 - Updated GitHub links, badges, author metadata, license attribution, release workflow, and publishing instructions for the renamed Flashiiio account.
-- Updated the documented target environment to Foundry VTT 14.370
+- Updated the documented target environment to Foundry VTT 14.370.
 
 ## [1.4.2] - 2026-10-19
 
@@ -43,7 +82,7 @@ This release expands Blind Skill Rolls with ability check support and improves c
 - Updated verified Foundry VTT compatibility to **14.363**.
 - Updated verified dnd5e compatibility to **5.3.3**.
 
-## [1.4.0] - 2026-04-18
+## [1.4.0] - 2026-04-20
 
 This release improves MidiQOL and Dice So Nice compatibility, migrates the codebase to TypeScript, adds custom chat card colors, and fixes several dice visibility and timing issues.
 
@@ -76,7 +115,7 @@ This release improves MidiQOL and Dice So Nice compatibility, migrates the codeb
 
 This release expands Blind Skill Rolls beyond skill checks with new saving throw support, private roll options, fast-forward controls, and broader Foundry/dnd5e compatibility updates.
 
-## Added
+### Added
 - Added **Saving Throw** support, including per-save configuration for forced **Blind GM Roll** behavior.
 - Added **Private GM Roll** support for both **skills** and **saving throws**.
 - Added a unified **Skills & Saving Throws** configuration UI.
@@ -87,7 +126,7 @@ This release expands Blind Skill Rolls beyond skill checks with new saving throw
 - Added GM-facing visual indicators for permanently revealed NPCs in chat and the combat tracker.
 - Added expanded localization entries for new roll types, privacy modes, fast-forward settings, and NPC reveal controls.
 
-## Changed
+### Changed
 - Updated compatibility from **Foundry VTT v13** to **Foundry VTT v14**.
 - Updated verified compatibility to **Foundry VTT 14.359**.
 - Added explicit **dnd5e 5.3.0** compatibility in the module manifest.
@@ -95,7 +134,7 @@ This release expands Blind Skill Rolls beyond skill checks with new saving throw
 - Improved compatibility for blind rolls, saving throws, and fast-forward behavior in automated roll workflows.
 - Updated styling and templates to support the expanded UI and Foundry v14 rendering flow.
 
-## Fixed
+### Fixed
 - Fixed roll-mode enforcement so configured blind/private rolls are re-applied after the roll configuration dialog is rendered.
 - Fixed several compatibility issues related to **Foundry v14**, **ApplicationV2**, and **dnd5e 5.3** roll handling.
 - Fixed save/skill roll detection in mixed workflows, especially when fast-forward skips the configuration dialog.
@@ -130,11 +169,10 @@ This release expands Blind Skill Rolls beyond skill checks with new saving throw
   - New setting to **enable/disable sync notifications** between Blind Skill Rolls and MidiQOL.
 
 - **Full i18n coverage for settings UIs**
-  - All user-facing labels and messages for:
+  - All user-facing labels and messages of these dialogs are now driven by the language files:
     - **Chat / privacy configuration**
     - **Blind Skill Rolls configuration**
     - **Death Saves configuration**
-  are now driven by the language files.
 
 - **MidiQOL sync integration**
   - Two-way sync between BSR’s blind skill list and MidiQOL’s “which skill checks are rolled blind” setting.
@@ -144,12 +182,12 @@ This release expands Blind Skill Rolls beyond skill checks with new saving throw
 
 ### Changed
 - **ApplicationV2 migration**
-  - Migrated all BSR configuration dialogs from the legacy Application V1 API to the **Application V2 API**:
-  - Improves forward compatibility with newer Foundry core versions.
+  - Migrated all BSR configuration dialogs from the legacy Application V1 API to the **Application V2 API**.
+  - This improves forward compatibility with newer Foundry core versions.
 
 - **Startup & console output**
   - Cleaned up most internal debug logging.
-  - On successful startup, the module now prints a single, clear message
+  - On successful startup, the module now prints a single, clear message.
 
 ### Fixed
 - **Invisible chat cards**
@@ -175,14 +213,23 @@ This release expands Blind Skill Rolls beyond skill checks with new saving throw
 
 
 ## [1.1.0] - 2026-01-18
+### Added
+- **Blind Death Saves message settings**  
+  - New setting to allow **blind death save chat messages to be hidden from the roller**, while the GM still sees the full message and other players see nothing.
+  - Corresponding GUI controls in the Death Saves configuration dialog.
+
+- **Blind Skill Rolls message settings**  
+  - New setting to allow **blind skill roll chat messages to be hidden from the roller**, matching the death save behaviour.
+  - Corresponding GUI controls in the Blind Skill Rolls configuration dialog.
+
 ### Changed
 - **Unified Dice So Nice behaviour for blind/private rolls**  
   Ensured that, regardless of how the roll is triggered (core dnd5e roll, MidiQOL roll, or a roll intercepted and re-created as a blind GM roll by the module), **Dice So Nice** shows the correct dice to the correct recipients:
-  - **Private Death Saves** (`DeathSavesMode = privateroll`):
+  - **Private Death Saves** (`bsrDeathSavesMode = privatroll`):
     - Roller: normal dice + chat message  
     - GM: normal dice + chat message  
     - Other players: nothing  
-  - **Blind Death Saves** (`DeathSavesMode = blindroll`):
+  - **Blind Death Saves** (`bsrDeathSavesMode = blindroll`):
     - Roller: ghost/partial dice view  
     - GM: normal dice + chat message  
     - Other players: nothing  
@@ -196,15 +243,6 @@ This release expands Blind Skill Rolls beyond skill checks with new saving throw
   - with **MidiQOL** installed and active,  
   - without **MidiQOL**,  
   - and also when **MidiQOL’s “Fast Forward Ability Rolls”** option is enabled.
-
-### Added
-- **Blind Death Saves message settings**  
-  - New setting to allow **blind death save chat messages to be hidden from the roller**, while the GM still sees the full message and other players see nothing.
-  - Corresponding GUI controls in the Death Saves configuration dialog.
-
-- **Blind Skill Rolls message settings**  
-  - New setting to allow **blind skill roll chat messages to be hidden from the roller**, matching the death save behaviour.
-  - Corresponding GUI controls in the Blind Skill Rolls configuration dialog.
 
 ## [1.0.1] - 2025-10-11
 ### Added

@@ -1,6 +1,7 @@
-import { MOD } from "../../core/constants.js";
-import { refreshTargetNames } from "./target-masking.js";
-import { FLAG_SCOPE, FLAG_KEY_REVEALED, maskLabel, L, isGM, uniq, safeParse, resolveActorFromKeys, resolveTokenFromKeys, isPureGMRoll, isRevealedForKeys, isNpcPermanentlyRevealed, clientShouldSeeRealName, docFromUuidSync } from "./reveal-state.js";
+import { dbgWarn } from "../../debug/logger.js";
+import { queryAllWindows } from "../../ui/windows.js";
+import { installTargetNameObserver, maskNamesInText, refreshTargetNames, removeTargetNameObserver } from "./target-masking.js";
+import { FLAG_SCOPE, FLAG_KEY_REVEALED, maskLabel, L, isGM, uniq, safeParse, resolveActorFromKeys, resolveTokenFromKeys, isPureGMRoll, isRevealedForKeys, isNpcPermanentlyRevealed, isNpcRevealed, viewerSeesRealName, nameToggleIcon, isMaskingEnabled } from "./reveal-state.js";
 // ---- Key-Attachment ----
 export function attachKeys(li, message) {
     if (!li || !message)
@@ -9,14 +10,11 @@ export function attachKeys(li, message) {
     const speaker = message?.speaker ?? {};
     const actorDoc = message?.getAssociatedActor?.() ?? message?.speakerActor ?? message?.actor ?? null;
     const actorId = actorDoc?.id || speaker.actor || null;
-    const actorName = actorDoc?.name || speaker.alias || "";
     const tokenId = speaker.token || null;
     const headerTarget = li.querySelector(".message-header [data-token-uuid], .message-header [data-actor-uuid], .message-header a.avatar[data-uuid]");
     const uuidFromHeader = headerTarget?.dataset.tokenUuid ?? headerTarget?.dataset.actorUuid ?? headerTarget?.dataset.uuid ?? "";
     const sceneId = speaker.scene ?? canvas?.scene?.id ?? null;
     const tokenUuid = message?.getAssociatedToken?.()?.uuid ?? ((tokenId && sceneId) ? `Scene.${sceneId}.Token.${tokenId}` : "");
-    if (actorName)
-        keys.push(`n:${actorName}`);
     if (actorId)
         keys.push(`aid:${actorId}`, `a:Actor.${actorId}`);
     if (tokenId)
@@ -33,119 +31,154 @@ function findTitleNode(li) {
     return li?.querySelector?.(".message-header .name-stacked .title")
         ?? li?.querySelector?.(".message-header .message-sender") ?? null;
 }
-function setTitle(li, el, value) {
+/**
+ * Writes the name into the card header and masks or restores it in the flavor text, which can name the speaker too
+ * (Foundry's initiative roll: "<name> rolls for Initiative!").
+ */
+function setTitle(li, el, value, masked, names) {
     try {
         if (!el || typeof value !== "string")
-            return;
-        const portraits = li.querySelectorAll(".message-header .avatar img, .message-header .avatar video");
-        if (el.textContent === value && Array.from(portraits).every(portrait => portrait.getAttribute("alt") === value))
             return;
         li.dataset.bsrGuard = "1";
         if (el.textContent !== value)
             el.textContent = value;
-        portraits.forEach(portrait => portrait.setAttribute("alt", value));
+        for (const portrait of li.querySelectorAll(".message-header .avatar img, .message-header .avatar video")) {
+            if (portrait.getAttribute("alt") !== value)
+                portrait.setAttribute("alt", value);
+        }
+        for (const flavor of li.querySelectorAll(".message-header .flavor-text"))
+            maskNamesInText(flavor, masked, names);
         requestAnimationFrame(() => { delete li.dataset.bsrGuard; });
     }
-    catch { /* ignore */ }
+    catch (e) {
+        dbgWarn("npc-reveal | writing the card name failed", e);
+    }
 }
 // ---- Masking ----
+// The unmasked speaker name stays out of the DOM: a player's card may show the placeholder while this name is still needed for a later reveal.
+const realNames = new WeakMap();
+function realNameOf(msg, li, titleEl) {
+    const known = realNames.get(li);
+    if (known)
+        return known;
+    const real = String(msg?.speaker?.alias || msg?.getAssociatedActor?.()?.name || titleEl.textContent || "").trim();
+    if (real)
+        realNames.set(li, real);
+    return real;
+}
 export function applyMaskedName(msg, li) {
+    // A card whose content this user may not see names the author, not the speaker (Foundry and dnd5e do that on
+    // purpose). Its header stays as rendered: neither the speaker's name nor the placeholder belongs there.
+    if (msg?.isContentVisible === false)
+        return;
     const titleEl = findTitleNode(li);
     if (!titleEl)
         return;
     const keys = safeParse(li.dataset.bsrKeys || "[]", []);
+    const realName = realNameOf(msg, li, titleEl);
+    const shown = realName || titleEl.textContent || "";
     if (isPureGMRoll(keys, msg)) {
-        if (!li.dataset.bsrRealName) {
-            const real = (msg?.speaker?.alias ?? titleEl.textContent ?? "").trim();
-            if (real)
-                li.dataset.bsrRealName = real;
-        }
-        setTitle(li, titleEl, li.dataset.bsrRealName || titleEl.textContent || "");
-        li.removeAttribute("data-bsr-masked");
+        setTitle(li, titleEl, shown, false, []);
         return;
     }
     if (!keys.length)
         return;
     const actor = resolveActorFromKeys(keys);
-    if (!li.dataset.bsrRealName) {
-        const real = (msg?.speaker?.alias ?? titleEl.textContent ?? "").trim();
-        if (real)
-            li.dataset.bsrRealName = real;
-    }
-    if (actor?.type === "character") {
-        setTitle(li, titleEl, li.dataset.bsrRealName || (keys.find(k => k.startsWith("n:")) || "").slice(2) || titleEl.textContent || "");
-        li.removeAttribute("data-bsr-masked");
-        return;
-    }
-    if (clientShouldSeeRealName()) {
-        setTitle(li, titleEl, li.dataset.bsrRealName || (keys.find(k => k.startsWith("n:")) || "").slice(2) || titleEl.textContent || "");
-        li.removeAttribute("data-bsr-masked");
-        return;
-    }
-    const revealed = isRevealedForKeys(keys);
-    if (revealed) {
-        setTitle(li, titleEl, li.dataset.bsrRealName || (keys.find(k => k.startsWith("n:")) || "").slice(2) || titleEl.textContent || "");
-        li.removeAttribute("data-bsr-masked");
+    if (actor?.type === "character" || viewerSeesRealName(actor) || isRevealedForKeys(keys, msg)) {
+        setTitle(li, titleEl, shown, false, []);
     }
     else {
-        setTitle(li, titleEl, maskLabel());
-        li.setAttribute("data-bsr-masked", "1");
+        setTitle(li, titleEl, maskLabel(), true, [realName, resolveTokenFromKeys(keys)?.name ?? "", actor?.name ?? ""]);
     }
 }
 // ---- Observer ----
+// A removed card and its observer are collected together: a MutationObserver does not keep its target alive.
+const nameObservers = new WeakMap();
+/** Keeps the masked name in place when another module rewrites the card header. Only needed while masking is on. */
 export function installObserver(li) {
-    if (!li || li._bsrNameObs)
+    if (!li || nameObservers.has(li) || !isMaskingEnabled())
         return;
     const header = li.querySelector?.(".message-header");
     if (!header)
         return;
-    const obs = new MutationObserver(() => {
+    const mutation = new MutationObserver(() => {
         if (li.dataset.bsrGuard)
             return;
+        if (!li.isConnected) {
+            removeObserver(li);
+            return;
+        }
         applyMaskedName(game.messages?.get?.(li.dataset.messageId), li);
         updateButtonIcon(li);
     });
-    obs.observe(header, { subtree: true, childList: true, characterData: true });
-    li._bsrNameObs = obs;
-    const ro = new ResizeObserver(() => {
-        if (!document.body.contains(li)) {
-            try {
-                obs.disconnect();
-            }
-            catch { /* ignore */ }
-            try {
-                ro.disconnect();
-            }
-            catch { /* ignore */ }
-            delete li._bsrNameObs;
+    mutation.observe(header, { subtree: true, childList: true, characterData: true });
+    nameObservers.set(li, mutation);
+}
+export function removeObserver(li) {
+    nameObservers.get(li)?.disconnect();
+    nameObservers.delete(li);
+}
+/** Installs the name observers on every rendered card when masking is on, and removes them when it is off. */
+export function syncMaskingObservers() {
+    const enabled = isMaskingEnabled();
+    for (const li of queryAllWindows(".chat-message[data-message-id]")) {
+        if (enabled) {
+            installTargetNameObserver(game.messages?.get?.(li.dataset.messageId ?? ""), li);
+            installObserver(li);
         }
-    });
-    ro.observe(header);
+        else {
+            removeTargetNameObserver(li);
+            removeObserver(li);
+        }
+    }
 }
 // ---- Toggle-Button ----
-export function ensureToggleButton(li) {
-    if (!isGM())
-        return;
+/** The name toggle flips a token flag. It is only offered where that changes what players see. */
+function offersNameToggle(li) {
+    try {
+        if (!game.settings.get(FLAG_SCOPE, "bsrNpcMaskDefault"))
+            return false;
+    }
+    catch {
+        return false;
+    }
     const keys = safeParse(li.dataset.bsrKeys || "[]", []);
     const msg = game.messages?.get?.(li.dataset.messageId);
     if (isPureGMRoll(keys, msg))
-        return;
-    const actor = resolveActorFromKeys(keys);
+        return false;
+    // Cards without a resolvable token only offer the permanent reveal in the context menu.
+    const token = resolveTokenFromKeys(keys);
+    if (!token)
+        return false;
+    const actor = token.actor ?? resolveActorFromKeys(keys);
     if (actor?.type === "character")
+        return false;
+    // A permanent reveal outranks the token flag, so the toggle would change the flag without any visible effect.
+    return !isNpcPermanentlyRevealed(actor);
+}
+/** Adds the GM's name toggle to a card, or removes it when it no longer applies (masking off, permanent reveal). */
+export function ensureToggleButton(li) {
+    if (!isGM())
         return;
     const headerMeta = li?.querySelector?.(".message-header .message-metadata");
     if (!headerMeta)
         return;
+    if (!offersNameToggle(li)) {
+        headerMeta.querySelector("a.bsr-toggle-name")?.remove();
+        return;
+    }
     if (headerMeta.querySelector?.("a.bsr-toggle-name"))
         return;
-    const a = document.createElement("a");
+    const a = li.ownerDocument.createElement("a");
     a.className = "bsr-toggle-name bsr-meta-icon";
     a.dataset.action = "bsr-toggle-name";
-    const toggleLabel = L("BSR.NPC.Action.ToggleNameVisibility", "Toggle name visibility");
+    a.setAttribute("role", "button");
+    a.tabIndex = 0;
+    const toggleLabel = L("BSR.NPC.Action.ToggleNameVisibility");
     a.setAttribute("aria-label", toggleLabel);
     a.setAttribute("title", toggleLabel);
-    const i = document.createElement("i");
-    i.className = "fa-solid fa-id-badge fa-fw";
+    const i = li.ownerDocument.createElement("i");
+    i.className = nameToggleIcon(false);
     a.appendChild(i);
     headerMeta.insertBefore(a, headerMeta.firstChild);
 }
@@ -155,11 +188,11 @@ export function updateButtonIcon(li) {
     if (!btn)
         return;
     const keys = safeParse(li.dataset.bsrKeys || "[]", []);
-    const revealed = isRevealedForKeys(keys);
-    btn.className = revealed ? "fa-solid fa-user-secret fa-fw" : "fa-solid fa-id-badge fa-fw";
+    const revealed = isRevealedForKeys(keys, game.messages?.get?.(li.dataset.messageId ?? ""));
+    btn.className = nameToggleIcon(revealed);
     const wrap = btn.closest("a.bsr-toggle-name");
     if (wrap) {
-        const label = revealed ? L("BSR.NPC.Action.HideName", "Hide name") : L("BSR.NPC.Action.RevealName", "Reveal name");
+        const label = revealed ? L("BSR.NPC.Action.HideName") : L("BSR.NPC.Action.RevealName");
         wrap.setAttribute("aria-label", label);
         wrap.setAttribute("title", label);
     }
@@ -168,13 +201,8 @@ export function updateButtonIcon(li) {
 export function updatePermRevealBadge(li) {
     if (!isGM())
         return;
-    try {
-        if (!game.settings.get(MOD, "bsrNpcMaskDefault")) {
-            li?.querySelectorAll?.(".bsr-perm-badge")?.forEach(b => b.remove());
-            return;
-        }
-    }
-    catch {
+    if (!isMaskingEnabled()) {
+        li?.querySelectorAll?.(".bsr-perm-badge")?.forEach(b => b.remove());
         return;
     }
     const keys = safeParse(li?.dataset?.bsrKeys || "[]", []);
@@ -184,9 +212,9 @@ export function updatePermRevealBadge(li) {
         if (!existing) {
             const headerMeta = li?.querySelector?.(".message-header .message-metadata");
             if (headerMeta) {
-                const badge = document.createElement("i");
+                const badge = li.ownerDocument.createElement("i");
                 badge.className = "fa-solid fa-eye bsr-perm-badge bsr-meta-icon";
-                badge.title = L("BSR.NPC.Label.PermRevealedIndicator", "Permanently revealed to players");
+                badge.title = L("BSR.NPC.Label.PermRevealedIndicator");
                 badge.setAttribute("aria-label", badge.title);
                 headerMeta.insertBefore(badge, headerMeta.firstChild);
             }
@@ -200,41 +228,28 @@ export function updatePermRevealBadge(li) {
 // ---- Refresh ----
 export function refreshByKeys(filterKeys = null) {
     refreshTargetNames();
-    const list = ui?.chat?.element?.querySelector?.("ol.chat-log") || document.querySelector("ol.chat-log");
-    if (!list)
-        return;
-    list.querySelectorAll(".chat-message[data-message-id]").forEach(li => {
+    for (const li of queryAllWindows(".chat-message[data-message-id]")) {
         const keys = safeParse(li.dataset.bsrKeys || "[]", []);
         if (!keys.length)
-            return;
+            continue;
         if (filterKeys && !keys.some(k => filterKeys.includes(k)))
-            return;
+            continue;
         applyMaskedName(game.messages?.get?.(li.dataset.messageId), li);
+        ensureToggleButton(li);
         updateButtonIcon(li);
         updatePermRevealBadge(li);
-    });
+    }
 }
-export async function toggleRevealFromLi(li, { refreshCombatDock, refreshNativeCombatTracker }) {
+// ---- Toggle Actions ----
+/** Flips the token's reveal flag. The `updateToken` hook redraws cards, tracker, and Dock on every client. */
+export async function toggleRevealFromLi(li) {
     const keys = safeParse(li.dataset.bsrKeys || "[]", []);
     const token = resolveTokenFromKeys(keys);
     if (!token)
         return;
-    await token.setFlag(FLAG_SCOPE, FLAG_KEY_REVEALED, !token.getFlag(FLAG_SCOPE, FLAG_KEY_REVEALED));
-    const tokenKeys = keys.filter(k => k.startsWith("tid:") || k.startsWith("t:"));
-    const uKey = keys.find(k => k.startsWith("u:"));
-    if (uKey) {
-        const doc = docFromUuidSync(uKey.slice(2));
-        if (doc?.documentName === "Token" || doc?.parent?.documentName === "Token")
-            tokenKeys.push(uKey);
-    }
-    const refreshKeys = tokenKeys.length ? tokenKeys : keys;
-    refreshByKeys(refreshKeys);
-    refreshCombatDock();
-    refreshNativeCombatTracker();
-    try {
-        game.socket?.emit(`module.${MOD}`, { op: "refreshByKeys", keys: refreshKeys });
-        game.socket?.emit(`module.${MOD}`, { op: "refreshCombatDock", full: false });
-        game.socket?.emit(`module.${MOD}`, { op: "refreshNativeTracker" });
-    }
-    catch { /* ignore */ }
+    const actor = token.actor ?? resolveActorFromKeys(keys);
+    if (isNpcPermanentlyRevealed(actor))
+        return;
+    // Toggle what players currently see, not the raw flag: an unset flag follows the masking default.
+    await token.setFlag(FLAG_SCOPE, FLAG_KEY_REVEALED, !isNpcRevealed(actor, token));
 }

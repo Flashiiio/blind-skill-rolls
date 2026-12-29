@@ -1,120 +1,107 @@
-import { MOD, BLIND, GMROLL } from "../core/constants.js";
-import { resolveDeathSaveVisibility, buildMessageRecipients } from "../core/policy/roll-visibility.js";
-import { guardedHookOnce } from "../core/state/roll-config-guard.js";
-import { setDsnPendingMode } from "../core/state/pending-dsn.js";
-import { setDsnRollMode } from "../core/policy/dsn-visibility.js";
-import { setRollConfigSelectBlind, setRollConfigSelectPrivate } from "../ui/roll-config-dialog.js";
+import { DEATH_MODE_BLIND, DEATH_MODE_PRIVATE, DEATH_MODE_PUBLIC } from "../core/constants.js";
+import { readDeathSaveMode, resolveDeathSaveVisibility, applyHiddenNpcPrecedence, isHiddenNpcActor, isHiddenNpcSpeaker } from "../core/policy/roll-visibility.js";
 import { dbgWarn } from "../debug/logger.js";
-import { isDeathSaveMessage } from "../core/policy/roll-classification.js";
+import { isDeathSaveConfig, isDeathSaveMessage } from "../core/policy/roll-classification.js";
+import {
+  applyRollModeAfterDialog, enforceMessageVisibility, failClosed, lockRollModeInDialog, messageAuthorId, presetRollMode,
+  type RollModeNotes
+} from "./roll-enforcement.js";
 
-const DEATH_BLIND_NOTE_KEY = "BSR.DeathSaves.Note.BlindGMRoll";
-const DEATH_BLIND_NOTE_FB = "This death save is set to Blind GM Roll";
-const DEATH_PRIVATE_NOTE_KEY = "BSR.DeathSaves.Note.PrivateGMRoll";
-const DEATH_PRIVATE_NOTE_FB = "This death save is set to Private GM Roll";
+const DEATH_NOTES: RollModeNotes = { blind: "BSR.DeathSaves.Note.BlindGMRoll", private: "BSR.DeathSaves.Note.PrivateGMRoll" };
 
-const modeTag = (): string => String(game.settings.get(MOD, "bsrDeathSavesMode") || "blindroll").toLowerCase();
-
-Hooks.on("dnd5e.rollDeathSaveV2", (_rolls: unknown, details: any) => {
-  if (details && typeof details === "object") details.chatString = undefined;
-});
-
-function isDeathSaveConfig(cfg: any): boolean {
+function handleDeathSavePreRoll(cfg: RollProcessConfig, dialog: RollDialogConfig, message: RollMessageConfig, hookLabel: string): void {
   try {
-    const hookNames = Array.isArray(cfg?.hookNames) ? cfg.hookNames : [];
-    return cfg?.type === "death"
-      || cfg?.rollType === "death"
-      || cfg?.subject?.type === "death"
-      || cfg?.data?.type === "death"
-      || cfg?.hook === "deathSave"
-      || cfg?.hook === "rollDeathSave"
-      || hookNames.includes("deathSave")
-      || hookNames.includes("rollDeathSave");
-  } catch {
-    return false;
-  }
-}
-
-function handleDeathSavePreRoll(cfg: any, dialog: any, message: any, hookLabel: string): void {
-  try {
-    const vis = resolveDeathSaveVisibility();
+    const vis = applyHiddenNpcPrecedence(resolveDeathSaveVisibility(), isHiddenNpcActor(cfg?.subject));
     if (!vis.mode) return;
-
-    if (cfg && typeof cfg === "object") cfg.rollMode = vis.mode;
-    if (message && typeof message === "object") message.rollMode = vis.mode;
-    if (dialog && typeof dialog === "object") {
-      if (!dialog.options) dialog.options = {};
-      if (!dialog.options.default) dialog.options.default = {};
-      dialog.options.default.rollMode = vis.mode;
-    }
-
-    if (vis.mode === BLIND) {
-      setDsnPendingMode('blind');
-      guardedHookOnce("renderRollConfigurationDialog", (app: any, el: HTMLElement) => setRollConfigSelectBlind(el ?? app?.element, DEATH_BLIND_NOTE_KEY, DEATH_BLIND_NOTE_FB));
-    } else if (vis.mode === GMROLL) {
-      setDsnPendingMode('private');
-      guardedHookOnce("renderRollConfigurationDialog", (app: any, el: HTMLElement) => setRollConfigSelectPrivate(el ?? app?.element, DEATH_PRIVATE_NOTE_KEY, DEATH_PRIVATE_NOTE_FB));
-    }
+    if (cfg && typeof cfg === "object") lockRollModeInDialog(cfg, vis, DEATH_NOTES);
+    presetRollMode(dialog, message, vis.mode);
   } catch (e) {
     dbgWarn(hookLabel, e);
   }
 }
 
-Hooks.on("dnd5e.preRollDeathSaveV2", (cfg: any, dialog: any, message: any) => {
+Hooks.on("dnd5e.preRollDeathSaveV2", (cfg: RollProcessConfig, dialog: RollDialogConfig, message: RollMessageConfig) => {
   handleDeathSavePreRoll(cfg, dialog, message, "preRollDeathSaveV2");
 });
 
-Hooks.on("dnd5e.preRollSavingThrowV2", (cfg: any, dialog: any, message: any) => {
+Hooks.on("dnd5e.preRollSavingThrowV2", (cfg: RollProcessConfig, dialog: RollDialogConfig, message: RollMessageConfig) => {
   if (!isDeathSaveConfig(cfg)) return;
   handleDeathSavePreRoll(cfg, dialog, message, "preRollSavingThrowV2 death save");
 });
 
-Hooks.on("dnd5e.postDeathSaveRollConfiguration", (rolls: unknown, _config: unknown, _dialog: unknown, message: { rollMode?: string } | undefined) => {
-  const vis = resolveDeathSaveVisibility();
-  if (!vis.mode) return;
-  if (message && typeof message === "object") message.rollMode = vis.mode;
-  if (Array.isArray(rolls)) for (const roll of rolls) {
-    if (roll?.options) setDsnRollMode(roll, vis.mode);
+Hooks.on("dnd5e.postDeathSaveRollConfiguration", (rolls: unknown, config: { subject?: Actor | null } | undefined, _dialog: unknown, message: RollMessageConfig | undefined) => {
+  try {
+    const vis = applyHiddenNpcPrecedence(resolveDeathSaveVisibility(), isHiddenNpcActor(config?.subject));
+    if (vis.mode) applyRollModeAfterDialog(rolls, message, vis.mode);
+  } catch (e) {
+    dbgWarn("postDeathSaveRollConfiguration", e);
   }
 });
 
-Hooks.on("preCreateChatMessage", (msg: any, data: any) => {
-  if (!isDeathSaveMessage(msg) && !isDeathSaveMessage(data)) return;
+Hooks.on("preCreateChatMessage", (msg: ChatMessage, data: ChatMessageCreateData, _options: unknown, userId: string | undefined) => {
+  let enforced = false;
+  try {
+    if (!isDeathSaveMessage(msg, data)) return;
 
-  const vis = resolveDeathSaveVisibility();
-  if (!vis.mode) {
-    msg.updateSource({ blind: false, whisper: [] });
-    return;
-  }
+    const hiddenNpc = isHiddenNpcSpeaker(msg?.speaker ?? data?.speaker);
+    // The "public" setting value means "not enforced" (decided 2026-12-28): the roll keeps the mode the roller chose in
+    // the dialog or its default. A hidden NPC keeps its Blind GM protection either way.
+    enforced = hiddenNpc || readDeathSaveMode() !== DEATH_MODE_PUBLIC;
+    const vis = applyHiddenNpcPrecedence(resolveDeathSaveVisibility(), hiddenNpc);
+    if (!vis.mode) return;
 
-  const author: string = msg.author?.id ?? game.user?.id;
-  const recipients = buildMessageRecipients(vis.mode, author);
-  msg.updateSource({ blind: recipients.blind, whisper: recipients.whisper });
-  if (recipients.bsrBlind) {
-    msg.updateSource({ [`flags.${MOD}.bsrBlind`]: true });
-  }
-  if (recipients.bsrPrivate) {
-    msg.updateSource({ [`flags.${MOD}.bsrPrivate`]: true });
-  }
-  if (vis.mode === BLIND) setDsnPendingMode('blind');
-  else if (vis.mode === GMROLL) setDsnPendingMode('private');
-});
-
-Hooks.on("renderActorSheetV2", (app: any, html: HTMLElement) => {
-  if (modeTag() !== "blindroll" || game.user!.isGM) return;
-
-  if (app.options.classes?.includes?.("tidy5e-sheet")) {
-    html.querySelectorAll('[data-tidy-sheet-part="death-save-failures"], [data-tidy-sheet-part="death-save-successes"]')
-        .forEach(n => n.remove());
-    html.querySelectorAll('.death-saves .fa-check, .death-saves .death-save-result, .death-saves .fa-times')
-        .forEach(n => n.remove());
-  } else {
-    html.querySelectorAll('.death-tray .death-saves .pips')
-        .forEach(n => n.remove());
+    enforceMessageVisibility(msg, vis.mode, messageAuthorId(msg, data, userId));
+  } catch (e) {
+    if (enforced) failClosed(msg, "preCreateChatMessage (death saves)", e);
+    else dbgWarn("preCreateChatMessage (death saves)", e);
   }
 });
 
-Hooks.on("renderPortraitPanelArgonComponent", (_pp: unknown, el: HTMLElement) => {
-  if (modeTag() === "blindroll" && !game.user!.isGM) {
-    el.querySelectorAll('.death-save-result-container').forEach(n => n.remove());
+/** The part of a sheet application that the class-name fallback of the Tidy check reads. */
+interface SheetApp {
+  options?: { classes?: string[] };
+  actor?: Actor | null;
+  document?: Actor | null;
+}
+
+function isTidySheet(app: SheetApp): boolean {
+  try {
+    const api = game.modules.get("tidy5e-sheet")?.api as { isTidy5eSheet?: (sheet: unknown) => boolean } | undefined;
+    if (typeof api?.isTidy5eSheet === "function") return api.isTidy5eSheet(app) === true;
+  } catch { /* fall through to the class name */ }
+  return app?.options?.classes?.includes?.("tidy5e-sheet") === true;
+}
+
+/**
+ * Whether the death save counters of this actor are kept from the current user: under Blind GM from every player
+ * (the roller must not read the result off the sheet), under Private GM from every player who does not own the actor.
+ */
+function hidesDeathSaveCounters(actor: Actor | null | undefined): boolean {
+  if (game.user?.isGM) return false;
+  const mode = readDeathSaveMode();
+  if (mode === DEATH_MODE_BLIND) return true;
+  if (mode !== DEATH_MODE_PRIVATE) return false;
+  try { return actor?.isOwner !== true; } catch { return true; }
+}
+
+// dnd5e character sheet: `.death-tray .death-saves .pips`. dnd5e NPC sheet (important NPCs at 0 HP): `.death-saves .results`.
+const DND5E_COUNTER_SELECTOR = ".death-tray .death-saves .pips, .death-saves .results";
+const TIDY_COUNTER_SELECTOR = '[data-tidy-sheet-part="death-save-failures"], [data-tidy-sheet-part="death-save-successes"]';
+
+Hooks.on("renderActorSheetV2", (app: SheetApp, html: HTMLElement) => {
+  try {
+    if (!hidesDeathSaveCounters(app.actor ?? app.document)) return;
+    for (const counter of html.querySelectorAll(isTidySheet(app) ? TIDY_COUNTER_SELECTOR : DND5E_COUNTER_SELECTOR)) counter.remove();
+  } catch (e) {
+    dbgWarn("death saves | hiding the sheet counters failed", e);
+  }
+});
+
+Hooks.on("renderPortraitPanelArgonComponent", (panel: { actor?: Actor | null } | null | undefined, el: HTMLElement) => {
+  try {
+    if (!hidesDeathSaveCounters(panel?.actor)) return;
+    for (const counter of el.querySelectorAll(".death-save-result-container")) counter.remove();
+  } catch (e) {
+    dbgWarn("death saves | hiding the HUD counters failed", e);
   }
 });

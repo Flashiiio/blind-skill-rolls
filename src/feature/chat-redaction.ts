@@ -45,7 +45,7 @@ export function redactRollResults(html: HTMLElement, message?: unknown): void {
     for (const child of Array.from(roll.querySelectorAll("*")).filter(belongsToScope)) clearResultState(child);
   }
 
-  for (const inline of elements(".inline-result, .inline-roll")) {
+  for (const inline of elements(".inline-result")) {
     const replacement = document.createElement("span");
     replacement.textContent = "??";
     inline.replaceWith(replacement);

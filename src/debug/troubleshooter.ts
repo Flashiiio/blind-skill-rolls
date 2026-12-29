@@ -4,11 +4,12 @@ import {
   clearLog, clearLiveLog,
   pushLog, pushLiveLog,
   normalizeToString,
-  setDebugMode, getDebugMode
+  setDebugMode, getDebugMode, dbgWarn
 } from "./logger.js";
-import type { LogEntry, DebugLevel } from "./logger.js";
+import type { LogEntry } from "./logger.js";
 import { applyThemeToElement } from "../ui/theme.js";
-import { L } from "../ui/settings-helpers.js";
+import { L, LF } from "../core/i18n.js";
+import { assertGmMayOpen } from "../ui/settings-helpers.js";
 
 export interface CaptureEntry {
   level: string;
@@ -29,15 +30,13 @@ export interface ReportObject {
     moduleVersion: string | null;
     foundryVersion: string | null;
     dnd5eVersion: string | null;
-    worldName: string | null;
     browser: string | null;
     activeCompatModules: { id: string; version: string | null }[];
   };
   module: { id: string; title: string; version: string | null };
   core: { foundryVersion: string | null; build: unknown; release: unknown };
   system: { id: string | null; title: string | null; version: string | null };
-  world: { id: string | null; title: string | null };
-  user: { id: string | null; name: string | null; isGM: boolean; isActiveGM: boolean };
+  user: { isGM: boolean; isActiveGM: boolean };
   browser: { userAgent: string | null };
   bsrSettings: BsrSettingDump[];
   midiQol: { version: string | null; enableWorkflow: unknown; configSettings: unknown } | null;
@@ -54,7 +53,6 @@ interface BsrSettingDump {
   value: unknown;
   scope: string | undefined;
   config: boolean;
-  restricted: boolean;
   type: string;
 }
 
@@ -65,6 +63,9 @@ interface ModuleInfo {
   active: boolean;
   compatibility: unknown;
 }
+
+/** What `ModuleInfo.compatibility` holds when the module's compatibility block could be serialized. */
+type ModuleCompatibility = FoundryModule["compatibility"];
 
 interface SettingsRow {
   name: string;
@@ -85,12 +86,12 @@ const KNOWN_COMPAT_MODULES: readonly string[] = Object.freeze([
   "blind-skill-rolls", "midi-qol", "dice-so-nice", "combat-tracker-dock"
 ]);
 
-const MODULE_ALIASES: ReadonlyMap<string, string[]> = Object.freeze(new Map([
+const MODULE_ALIASES: ReadonlyMap<string, string[]> = new Map([
   ["blind-skill-rolls", ["blind skill rolls", "bsr"]],
   ["midi-qol", ["midi qol", "midiqol"]],
   ["dice-so-nice", ["dicesonice"]],
   ["combat-tracker-dock", []]
-]));
+]);
 
 // =====================================================================
 //  Capture & Filter Helpers
@@ -144,12 +145,31 @@ const classifyOrigin = (file: string | null, cleaned: string | null): string | n
   return null;
 };
 
+/** First known compatibility module other than BSR whose path appears in the stack, in frame order. */
+const firstCompatInStack = (cleaned: string | null): string | null => {
+  if (!cleaned) return null;
+  for (const line of String(cleaned).split("\n")) {
+    const id = line.match(/modules\/([^/\s]+)\//)?.[1];
+    if (id && id !== BSR_ID && KNOWN_COMPAT_MODULES.includes(id)) return id;
+  }
+  return null;
+};
+
+/** Whether the text names the term as a word of its own: "bsr" in "[bsr]" or "bsr |", not inside "absRemaining" or an id. */
+const mentions = (text: string, term: string): boolean => {
+  for (let at = text.indexOf(term); at !== -1; at = text.indexOf(term, at + 1)) {
+    const before = text[at - 1], after = text[at + term.length];
+    if (!(before && /[a-z0-9]/.test(before)) && !(after && /[a-z0-9]/.test(after))) return true;
+  }
+  return false;
+};
+
 /** Check message text for a module name or alias */
 const findMentionedModule = (text: string | null | undefined): string | null => {
   if (!text) return null;
   const t = String(text).toLowerCase();
-  for (const id of KNOWN_COMPAT_MODULES) { if (t.includes(id)) return id; }
-  for (const [id, aliases] of MODULE_ALIASES) { for (const a of aliases) { if (t.includes(a)) return id; } }
+  for (const id of KNOWN_COMPAT_MODULES) { if (mentions(t, id)) return id; }
+  for (const [id, aliases] of MODULE_ALIASES) { for (const a of aliases) { if (mentions(t, a)) return id; } }
   return null;
 };
 
@@ -192,23 +212,19 @@ const determineBSRRelevance = ({ message, file, origin, moduleId }: RelevanceInp
   if (file && String(file).includes(BSR_PATH_SEGMENT))
     return { relatedToBSR: true, inclusionReason: "direct BSR source file" };
 
+  const detected = origin ?? moduleId;
+  // classifyOrigin prefers BSR whenever a BSR frame is present, so mixed stacks need their own lookup.
+  const compat = firstCompatInStack(cleaned)
+    ?? (detected && detected !== BSR_ID && KNOWN_COMPAT_MODULES.includes(detected) ? detected : null);
+
   if (hasBSRInStack(cleaned))
-    return { relatedToBSR: true, inclusionReason: "BSR in call stack" };
+    return { relatedToBSR: true, inclusionReason: compat ? `compat module '${compat}' called from BSR path` : "BSR in call stack" };
 
   if (origin === BSR_ID || moduleId === BSR_ID)
     return { relatedToBSR: true, inclusionReason: "origin is BSR module" };
 
   if (hasBSRReference(message))
-    return { relatedToBSR: true, inclusionReason: "BSR referenced in message" };
-
-  const detected = origin ?? moduleId;
-  if (detected && KNOWN_COMPAT_MODULES.includes(detected) && detected !== BSR_ID) {
-    if (hasBSRInStack(cleaned))
-      return { relatedToBSR: true, inclusionReason: `compat module '${detected}' called from BSR path` };
-    if (hasBSRReference(message))
-      return { relatedToBSR: true, inclusionReason: `compat module '${detected}' message references BSR` };
-    return { relatedToBSR: false, inclusionReason: null };
-  }
+    return { relatedToBSR: true, inclusionReason: compat ? `compat module '${compat}' message references BSR` : "BSR referenced in message" };
 
   return { relatedToBSR: false, inclusionReason: null };
 };
@@ -218,9 +234,9 @@ const determineBSRRelevance = ({ message, file, origin, moduleId }: RelevanceInp
 const captureEntry = ({ level, message, rawStack, source, file, line, column }: CaptureEntry): void => {
   const cleaned       = stripOwnFrames(rawStack);
   const effectiveFile = file ?? fileFromStack(cleaned);
+  // The stack is searched for module paths only; a module name somewhere in its text is no evidence of an origin.
   const origin        = classifyOrigin(effectiveFile, cleaned)
-                        ?? findMentionedModule(message)
-                        ?? findMentionedModule(cleaned);
+                        ?? findMentionedModule(message);
   const moduleId      = moduleIdFromPath(effectiveFile)
                         ?? moduleIdFromStack(cleaned)
                         ?? origin;
@@ -251,9 +267,10 @@ const captureEntry = ({ level, message, rawStack, source, file, line, column }: 
 //  Passive Capture (always-on, non-invasive)
 // =====================================================================
 
-const PASSIVE_FLAG = "__BSR_TS_PASSIVE_V3__";
-if (!(globalThis as any)[PASSIVE_FLAG]) {
-  (globalThis as any)[PASSIVE_FLAG] = true;
+// ES modules are evaluated once; the flag only documents that these listeners are installed a single time.
+let passiveListenersInstalled = false;
+if (!passiveListenersInstalled) {
+  passiveListenersInstalled = true;
 
   window.addEventListener("error", (ev: ErrorEvent) => {
     if (_capturing) return;
@@ -309,9 +326,7 @@ if (!(globalThis as any)[PASSIVE_FLAG]) {
 //  Live Capture (only while troubleshooter window is open)
 // =====================================================================
 
-let _savedConsoleWarn:  ((...args: unknown[]) => void) | null  = null;
-let _savedConsoleError: ((...args: unknown[]) => void) | null = null;
-let _savedFetch:        typeof window.fetch | null        = null;
+let _restoreLiveCapture: (() => void) | null = null;
 
 const startLiveCapture = (): void => {
   if (_liveCaptureActive) return;
@@ -319,13 +334,16 @@ const startLiveCapture = (): void => {
   _liveCaptureStartedAt = new Date().toISOString();
   clearLiveLog();
 
-  _savedConsoleWarn  = console.warn;
-  _savedConsoleError = console.error;
-  _savedFetch        = window.fetch;
+  // Each installation keeps its own originals: a wrapper reference that someone else stored keeps forwarding after
+  // the window closed, and only stops capturing.
+  const originalWarn  = console.warn;
+  const originalError = console.error;
+  const originalFetch = window.fetch;
+  let active = true;
 
-  console.warn = (...args: unknown[]): void => {
-    _savedConsoleWarn!.apply(console, args);
-    if (_capturing) return;
+  const warnWrapper = (...args: unknown[]): void => {
+    originalWarn.apply(console, args);
+    if (!active || _capturing) return;
     _capturing = true;
     try {
       const message = formatConsoleArgs(args);
@@ -333,9 +351,9 @@ const startLiveCapture = (): void => {
     } catch { /* ignore */ } finally { _capturing = false; }
   };
 
-  console.error = (...args: unknown[]): void => {
-    _savedConsoleError!.apply(console, args);
-    if (_capturing) return;
+  const errorWrapper = (...args: unknown[]): void => {
+    originalError.apply(console, args);
+    if (!active || _capturing) return;
     _capturing = true;
     try {
       const errObj  = args[0] instanceof Error ? args[0] : null;
@@ -345,14 +363,14 @@ const startLiveCapture = (): void => {
     } catch { /* ignore */ } finally { _capturing = false; }
   };
 
-  window.fetch = function (this: typeof globalThis, ...args: Parameters<typeof fetch>): ReturnType<typeof fetch> {
+  const fetchWrapper = function (this: typeof globalThis, ...args: Parameters<typeof fetch>): ReturnType<typeof fetch> {
     const url = typeof args[0] === "string" ? args[0] : (args[0] as Request)?.url ?? "";
-    const relevant = KNOWN_COMPAT_MODULES.some(id => url.includes(`modules/${id}/`));
-    if (!relevant) return _savedFetch!.apply(this, args);
+    const relevant = active && KNOWN_COMPAT_MODULES.some(id => url.includes(`modules/${id}/`));
+    if (!relevant) return originalFetch.apply(this, args);
 
-    return _savedFetch!.apply(this, args).then(
+    return originalFetch.apply(this, args).then(
       (resp: Response) => {
-        if (!resp.ok && !_capturing) {
+        if (!resp.ok && active && !_capturing) {
           _capturing = true;
           try {
             captureEntry({
@@ -365,7 +383,7 @@ const startLiveCapture = (): void => {
         return resp;
       },
       (err: Error) => {
-        if (!_capturing) {
+        if (active && !_capturing) {
           _capturing = true;
           try {
             captureEntry({
@@ -379,14 +397,25 @@ const startLiveCapture = (): void => {
       }
     );
   };
+
+  console.warn  = warnWrapper as typeof console.warn;
+  console.error = errorWrapper as typeof console.error;
+  window.fetch  = fetchWrapper as typeof window.fetch;
+
+  _restoreLiveCapture = (): void => {
+    active = false;
+    // Only take back our own wrappers; one installed on top by someone else stays and reaches the original through ours.
+    if (console.warn === warnWrapper)   console.warn  = originalWarn;
+    if (console.error === errorWrapper) console.error = originalError;
+    if (window.fetch === fetchWrapper)  window.fetch  = originalFetch;
+  };
 };
 
 const stopLiveCapture = (): void => {
   if (!_liveCaptureActive) return;
   _liveCaptureActive = false;
-  if (_savedConsoleWarn)  { console.warn  = _savedConsoleWarn as typeof console.warn;   _savedConsoleWarn  = null; }
-  if (_savedConsoleError) { console.error = _savedConsoleError as typeof console.error; _savedConsoleError = null; }
-  if (_savedFetch)        { window.fetch  = _savedFetch;                                 _savedFetch        = null; }
+  _restoreLiveCapture?.();
+  _restoreLiveCapture = null;
 };
 
 // =====================================================================
@@ -408,7 +437,9 @@ const stringifyVal = (v: unknown): string => {
 const downloadJsonText = (text: string): void => {
   const blob = new Blob([text], { type: "application/json;charset=utf-8" });
   const url  = URL.createObjectURL(blob);
-  const a    = document.createElement("a"); a.href = url; a.download = FILE_NAME; a.click(); URL.revokeObjectURL(url);
+  const a    = document.createElement("a"); a.href = url; a.download = FILE_NAME; a.click();
+  // The download starts asynchronously in some browsers; the address stays valid until it has.
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 };
 const downloadJson = (obj: unknown): void => downloadJsonText(JSON.stringify(obj, null, 2));
 
@@ -416,29 +447,30 @@ const downloadJson = (obj: unknown): void => downloadJsonText(JSON.stringify(obj
 //  Settings display helpers
 // =====================================================================
 
-const SKILL_KEYS = new Set(["acr","ani","arc","ath","dec","his","ins","itm","inv","med","nat","prc","per","prf","rel","slt","ste","sur"]);
 const localizeMaybe = (s: string | null | undefined): string | null | undefined => { if (!s || typeof s !== "string") return s; try { const loc = game.i18n?.localize?.(s); return loc && loc !== s ? loc : s; } catch { return s; } };
 
 const displayNameForSetting = (key: string): string => {
   const k = String(key ?? ""), lower = k.toLowerCase();
   if (lower.startsWith("ability_")) {
     const abilityKey = lower.replace(/^ability_/, "").replace(/_private$/, "");
-    try { const entry = (CONFIG as any)?.DND5E?.abilities?.[abilityKey]; if (entry?.label) return localizeMaybe(entry.label) as string; } catch { /* ignore */ }
+    try { const entry = CONFIG?.DND5E?.abilities?.[abilityKey]; if (entry?.label) return localizeMaybe(entry.label) as string; } catch { /* ignore */ }
   }
   if (lower.startsWith("save_")) {
     const abilityKey = lower.replace(/^save_/, "").replace(/_private$/, "");
-    try { const entry = (CONFIG as any)?.DND5E?.abilities?.[abilityKey]; if (entry?.label) return localizeMaybe(entry.label) as string; } catch { /* ignore */ }
+    try { const entry = CONFIG?.DND5E?.abilities?.[abilityKey]; if (entry?.label) return localizeMaybe(entry.label) as string; } catch { /* ignore */ }
   }
-  const baseSkill = lower.replace(/_private$/, "");
-  if (SKILL_KEYS.has(baseSkill)) { try { const entry = (CONFIG as any)?.DND5E?.skills?.[baseSkill]; if (entry?.label) return entry.label; } catch { /* ignore */ } return baseSkill; }
+  if (lower.startsWith("skill_")) {
+    const baseSkill = lower.replace(/^skill_/, "").replace(/_private$/, "");
+    try { const entry = CONFIG?.DND5E?.skills?.[baseSkill]; if (entry?.label) return entry.label; } catch { /* ignore */ }
+    return baseSkill;
+  }
   try { const meta = game.settings?.settings?.get(`${MOD}.${k}`); const rawName = meta?.name ?? null; if (rawName) return localizeMaybe(rawName) as string; } catch { /* ignore */ }
   return `${MOD}.${k}`;
 };
 
 const groupNameForSetting = (key: string): string => {
   const k = String(key ?? "").toLowerCase();
-  const base = k.replace(/_private$/, "");
-  if (SKILL_KEYS.has(base) || k.startsWith("skill")) return k.endsWith("_private") ? "Skills Private" : "Skills Blind";
+  if (k.startsWith("skill")) return k.endsWith("_private") ? "Skills Private" : "Skills Blind";
   if (k.startsWith("ability_")) return k.endsWith("_private") ? "Ability Checks Private" : "Ability Checks Blind";
   if (k.startsWith("save_")) return k.endsWith("_private") ? "Saving Throws Private" : "Saving Throws Blind";
   if (k.startsWith("ff"))    return k.startsWith("ffplayer") ? "Fast Forward Player" : "Fast Forward GM";
@@ -452,16 +484,33 @@ const groupNameForSetting = (key: string): string => {
 const groupOrder = ["Skills Blind","Skills Private","Ability Checks Blind","Ability Checks Private","Saving Throws Blind","Saving Throws Private","Death Saves","Fast Forward GM","Fast Forward Player","Chat Display & Privacy","Other BSR Settings","Dice So Nice","Other"];
 
 interface GroupMeta {
-  label: string;
-  tag: string | null;
+  labelKey: string;
+  tagKey?: string;
 }
 
+// Group names are internal identifiers; what the window shows is localized from these keys.
+const BLIND_TAG = { tagKey: "BSR.Common.Label.Blind" };
+const PRIVATE_TAG = { tagKey: "BSR.Common.Label.Private" };
 const GROUP_META: Readonly<Record<string, GroupMeta>> = Object.freeze({
-  "Skills Blind": { label: "Skills", tag: "Blind" }, "Skills Private": { label: "Skills", tag: "Private" },
-  "Ability Checks Blind": { label: "Ability Checks", tag: "Blind" }, "Ability Checks Private": { label: "Ability Checks", tag: "Private" },
-  "Saving Throws Blind": { label: "Saving Throws", tag: "Blind" }, "Saving Throws Private": { label: "Saving Throws", tag: "Private" },
-  "Fast Forward GM": { label: "Fast Forward", tag: "GM" }, "Fast Forward Player": { label: "Fast Forward", tag: "Player" }
+  "Skills Blind": { labelKey: "BSR.Skills.Section.Skills", ...BLIND_TAG },
+  "Skills Private": { labelKey: "BSR.Skills.Section.Skills", ...PRIVATE_TAG },
+  "Ability Checks Blind": { labelKey: "BSR.AbilityChecks.Section.AbilityChecks", ...BLIND_TAG },
+  "Ability Checks Private": { labelKey: "BSR.AbilityChecks.Section.AbilityChecks", ...PRIVATE_TAG },
+  "Saving Throws Blind": { labelKey: "BSR.Saves.Section.Saves", ...BLIND_TAG },
+  "Saving Throws Private": { labelKey: "BSR.Saves.Section.Saves", ...PRIVATE_TAG },
+  "Fast Forward GM": { labelKey: "BSR.FastForward.Section.GM" },
+  "Fast Forward Player": { labelKey: "BSR.FastForward.Section.Player" },
+  "Death Saves": { labelKey: "BSR.DeathSaves.Title" },
+  "Chat Display & Privacy": { labelKey: "BSR.Chat.Title" },
+  "Other BSR Settings": { labelKey: "BSR.Troubleshooter.Group.OtherBSR" },
+  "Other": { labelKey: "BSR.Troubleshooter.Group.Other" }
 });
+
+const groupDisplay = (group: string): { label: string; tag: string | null } => {
+  const meta = GROUP_META[group];
+  if (!meta) return { label: group, tag: null };
+  return { label: L(meta.labelKey), tag: meta.tagKey ? L(meta.tagKey) : null };
+};
 
 interface PairedHeaderDef {
   left: string;
@@ -480,14 +529,15 @@ const firstDefined = (obj: unknown, paths: string[]): unknown => { for (const p 
 
 const buildMidiSummaryRows = (): MidiRow[] => {
   const rows: MidiRow[] = []; const midiActive = !!game.modules?.get("midi-qol")?.active; if (!midiActive) return rows;
+  const unknown = L("BSR.Troubleshooter.Value.Unknown");
   const ew = safeGetSetting("midi-qol", "EnableWorkflow", undefined);
-  rows.push({ label: "Enable Roll Automation Support (Client Setting)", value: ew === undefined ? "unknown" : stringifyVal(ew) });
+  rows.push({ label: L("BSR.Troubleshooter.Midi.EnableWorkflow"), value: ew === undefined ? unknown : stringifyVal(ew) });
   const cfg = safeGetSetting("midi-qol", "ConfigSettings", null);
-  rows.push({ label: "GM: Auto fast forward rolls",     value: stringifyVal(firstDefined(cfg, ["gmAutoFastForward","gmAutoFastForwardRolls","gmAutoFastForwardAbilityRolls","gmAutoFastForwardAbility","gm.autoFastForwardRolls","gm.autoFastForwardAbilityRolls","workflow.gm.autoFastForwardRolls","workflow.gm.autoFastForwardAbilityRolls"]) ?? "unknown") });
-  rows.push({ label: "Player: Auto fast forward rolls", value: stringifyVal(firstDefined(cfg, ["autoFastForward","autoFastForwardRolls","autoFastForwardAbilityRolls","playerAutoFastForwardRolls","playerAutoFastForwardAbilityRolls","player.autoFastForwardRolls","workflow.player.autoFastForwardRolls"]) ?? "unknown") });
-  rows.push({ label: "Which skill checks are rolled blind", value: stringifyVal(firstDefined(cfg, ["rollSkillsBlind","workflow.rollSkillsBlind","blind.rollSkillsBlind"]) ?? "unknown") });
-  rows.push({ label: "Which ability checks are rolled blind", value: stringifyVal(firstDefined(cfg, ["rollChecksBlind","workflow.rollChecksBlind","blind.rollChecksBlind"]) ?? "unknown") });
-  rows.push({ label: "Which saving throws are rolled blind", value: stringifyVal(firstDefined(cfg, ["rollSavesBlind","workflow.rollSavesBlind","blind.rollSavesBlind"]) ?? "unknown") });
+  rows.push({ label: L("BSR.Troubleshooter.Midi.GmFastForward"),     value: stringifyVal(firstDefined(cfg, ["gmAutoFastForward","gmAutoFastForwardRolls","gmAutoFastForwardAbilityRolls","gmAutoFastForwardAbility","gm.autoFastForwardRolls","gm.autoFastForwardAbilityRolls","workflow.gm.autoFastForwardRolls","workflow.gm.autoFastForwardAbilityRolls"]) ?? unknown) });
+  rows.push({ label: L("BSR.Troubleshooter.Midi.PlayerFastForward"), value: stringifyVal(firstDefined(cfg, ["autoFastForward","autoFastForwardRolls","autoFastForwardAbilityRolls","playerAutoFastForwardRolls","playerAutoFastForwardAbilityRolls","player.autoFastForwardRolls","workflow.player.autoFastForwardRolls"]) ?? unknown) });
+  rows.push({ label: L("BSR.Troubleshooter.Midi.BlindSkills"), value: stringifyVal(firstDefined(cfg, ["rollSkillsBlind","workflow.rollSkillsBlind","blind.rollSkillsBlind"]) ?? unknown) });
+  rows.push({ label: L("BSR.Troubleshooter.Midi.BlindChecks"), value: stringifyVal(firstDefined(cfg, ["rollChecksBlind","workflow.rollChecksBlind","blind.rollChecksBlind"]) ?? unknown) });
+  rows.push({ label: L("BSR.Troubleshooter.Midi.BlindSaves"), value: stringifyVal(firstDefined(cfg, ["rollSavesBlind","workflow.rollSavesBlind","blind.rollSavesBlind"]) ?? unknown) });
   return rows;
 };
 
@@ -501,11 +551,61 @@ const getBsrSettingsDump = (): BsrSettingDump[] => {
     const all = game.settings?.settings; if (!all) return out;
     for (const [, setting] of all.entries()) {
       if (!setting || setting.namespace !== MOD) continue;
-      out.push({ key: setting.key!, value: safeJson(safeGetSetting(MOD, setting.key!, "<unreadable>")), scope: setting.scope, config: !!setting.config, restricted: !!setting.restricted, type: (setting.type as any)?.name ?? typeof safeGetSetting(MOD, setting.key!, null) });
+      out.push({ key: setting.key!, value: safeJson(safeGetSetting(MOD, setting.key!, "<unreadable>")), scope: setting.scope, config: !!setting.config, type: setting.type?.name ?? typeof safeGetSetting(MOD, setting.key!, null) });
     }
     out.sort((a, b) => a.key.localeCompare(b.key));
   } catch { /* ignore */ }
   return out;
+};
+
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Replaces whole occurrences of the names; a name inside a longer word stays. */
+function maskNames(text: string, names: readonly string[], placeholder: string): string {
+  for (const name of names) {
+    text = text.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(name)}(?![\\p{L}\\p{N}])`, "gu"), placeholder);
+  }
+  return text;
+}
+
+/** Applies the function to every string value of a JSON-like structure; keys and other values stay as they are. */
+function mapStrings<T>(value: T, change: (text: string) => string): T {
+  if (typeof value === "string") return change(value) as unknown as T;
+  if (Array.isArray(value)) return value.map(entry => mapStrings(entry, change)) as unknown as T;
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, mapStrings(entry, change)])) as T;
+  }
+  return value;
+}
+
+/**
+ * The export is meant to be attached to bug reports. Its fields carry no user or world name. Captured messages,
+ * stacks, and file paths are free text from this module and others, so they are cleaned as far as that can be done
+ * mechanically: the address the game is reached at, the world's folder name, and in the captured logs the world title
+ * and the names of the world's users. Text from other modules can still name actors or scenes; the window says so.
+ */
+const withoutPrivateDetails = (report: ReportObject): ReportObject => {
+  try {
+    const { origin, host } = window.location;
+    const worldId = String(game.world?.id ?? "");
+    const address = (text: string): string => {
+      if (origin) text = text.split(origin).join("<origin>");
+      // The bare host only counts inside an address; as a plain word it may be part of any name.
+      if (host) text = text.split(`//${host}`).join("//<host>");
+      if (worldId) text = text.split(`worlds/${worldId}/`).join("worlds/<world>/");
+      return text;
+    };
+    const names = Array.from(game.users?.values?.() ?? []).map(user => String(user.name ?? "")).filter(name => name.length >= 3);
+    const worldTitle = String(game.world?.title ?? "");
+    const freeText = (text: string): string => {
+      text = maskNames(text, names, "<user>");
+      return worldTitle.length >= 3 ? maskNames(text, [worldTitle], "<world>") : text;
+    };
+    const cleaned = mapStrings(report, address);
+    cleaned.filteredLog = mapStrings(cleaned.filteredLog, freeText);
+    cleaned.liveConsoleCapture.entries = mapStrings(cleaned.liveConsoleCapture.entries, freeText);
+    return cleaned;
+  } catch { return report; }
 };
 
 const buildReportObject = (): ReportObject => {
@@ -521,15 +621,14 @@ const buildReportObject = (): ReportObject => {
     .filter(id => id !== BSR_ID && !!game.modules?.get(id)?.active)
     .map(id => ({ id, version: game.modules.get(id)?.version ?? null }));
 
-  return {
-    schema: "bsr.troubleshooter", schemaVersion: 3, generatedAt: now,
+  return withoutPrivateDetails({
+    schema: "bsr.troubleshooter", schemaVersion: 4, generatedAt: now,
 
     exportMeta: {
       timestamp: now,
       moduleVersion: self?.version ?? null,
       foundryVersion: game.version ?? null,
       dnd5eVersion: game.system?.version ?? null,
-      worldName: game.world?.title ?? game.world?.id ?? null,
       browser: typeof navigator !== "undefined" ? navigator.userAgent : null,
       activeCompatModules
     },
@@ -537,8 +636,7 @@ const buildReportObject = (): ReportObject => {
     module: { id: MOD, title: self?.title ?? MOD, version: self?.version ?? null },
     core: { foundryVersion: game.version ?? null, build: safeJson(game.build ?? null), release: safeJson(game.release ?? null) },
     system: { id: game.system?.id ?? null, title: game.system?.title ?? null, version: game.system?.version ?? null },
-    world:  { id: game.world?.id ?? null, title: game.world?.title ?? null },
-    user:   { id: game.user?.id ?? null, name: game.user?.name ?? null, isGM: !!game.user?.isGM, isActiveGM: !!game.user?.isActiveGM },
+    user:   { isGM: !!game.user?.isGM, isActiveGM: !!game.user?.isActiveGM },
     browser: { userAgent: typeof navigator !== "undefined" ? navigator.userAgent : null },
     bsrSettings,
     midiQol,
@@ -554,7 +652,7 @@ const buildReportObject = (): ReportObject => {
       },
       entries: safeJson(liveConsoleBuffer)
     }
-  };
+  });
 };
 
 // =====================================================================
@@ -564,19 +662,30 @@ const buildReportObject = (): ReportObject => {
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
 class BsrTroubleshooterApp extends HandlebarsApplicationMixin(ApplicationV2) {
+  _canRender(): void { assertGmMayOpen(); }
+
   static DEFAULT_OPTIONS = {
-    id: "bsr-troubleshooter", classes: ["bsr-ts", "bsr-theme"],
+    id: "bsr-troubleshooter", classes: ["bsr-ts-window", "bsr-theme"],
     window: { title: "BSR.Troubleshooter.Title", resizable: true },
-    position: { width: 960, height: 640 }
+    position: { width: 960, height: 640 },
+    actions: {
+      // Not "tab": ApplicationV2 reserves that action for its own tab groups.
+      showTab: BsrTroubleshooterApp.prototype._onShowTabAction,
+      reload: BsrTroubleshooterApp.prototype._onReloadAction,
+      clearLog: BsrTroubleshooterApp.prototype._onClearLogAction,
+      export: BsrTroubleshooterApp.prototype._onExportAction
+    }
   };
-  static PARTS = { main: { template: `modules/${MOD}/templates/bsr-troubleshooter.hbs` } };
+  static PARTS = { main: { template: `modules/${MOD}/templates/bsr-troubleshooter.hbs`, scrollable: [".bsr-ts__body"] } };
 
   #activeTab = "summary";
+  // Built once per window and on "Reload"; switching tabs only re-renders it.
+  #report: ReportObject | null = null;
 
   async _prepareContext(_options: Record<string, unknown>): Promise<Record<string, unknown>> {
-    const report  = buildReportObject();
+    const report  = this.#report ??= buildReportObject();
     const modules = report.modules ?? [];
-    const allModulesRows = modules.map(m => ({ id: m.id, title: m.title, active: !!m.active, version: m.version ?? "", foundry: (m.compatibility as any)?.verified ?? (m.compatibility as any)?.minimum ?? "" })).sort((a, b) => { if (a.active !== b.active) return a.active ? -1 : 1; return (a.title ?? "").toLowerCase().localeCompare((b.title ?? "").toLowerCase()) || (a.id ?? "").localeCompare(b.id ?? ""); });
+    const allModulesRows = modules.map(m => ({ id: m.id, title: m.title, active: !!m.active, version: m.version ?? "", foundry: (m.compatibility as ModuleCompatibility)?.verified ?? (m.compatibility as ModuleCompatibility)?.minimum ?? "" })).sort((a, b) => { if (a.active !== b.active) return a.active ? -1 : 1; return (a.title ?? "").toLowerCase().localeCompare((b.title ?? "").toLowerCase()) || (a.id ?? "").localeCompare(b.id ?? ""); });
 
     const grouped: Record<string, SettingsRow[]> = {}, headerItems: Record<string, SettingsRow> = {};
     for (const s of report.bsrSettings ?? []) {
@@ -590,10 +699,10 @@ class BsrTroubleshooterApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const pairMap: Record<string, string> = Object.fromEntries(PAIRED_GROUPS), processed = new Set<string>(), settingsLayout: unknown[] = [];
     for (const g of bsrSettingsGroups) {
       if (processed.has(g.group)) continue; processed.add(g.group);
-      const meta = GROUP_META[g.group] ?? { label: g.group, tag: null };
+      const meta = groupDisplay(g.group);
       if (pairedLeftSet.has(g.group)) {
         const rightName = pairMap[g.group], right = bsrSettingsGroups.find(x => x.group === rightName); processed.add(rightName);
-        const rightMeta  = GROUP_META[rightName] ?? { label: rightName, tag: null };
+        const rightMeta  = groupDisplay(rightName);
         const hdrDef     = PAIRED_HEADER_KEYS[g.group];
         settingsLayout.push({ paired: true, left: { headerItem: hdrDef ? headerItems[hdrDef.left] ?? null : null, label: meta.label, tag: meta.tag, items: g.items }, right: right ? { headerItem: hdrDef ? headerItems[hdrDef.right] ?? null : null, label: rightMeta.label, tag: rightMeta.tag, items: right.items } : null });
       } else if (!pairedRightSet.has(g.group)) {
@@ -606,57 +715,56 @@ class BsrTroubleshooterApp extends HandlebarsApplicationMixin(ApplicationV2) {
       activeTab: this.#activeTab,
       debugMode: getDebugMode(),
       debugModeChoices: [
-        { value: "none", label: L("BSR.Troubleshooter.Option.DebugNone", "None") },
-        { value: "info", label: L("BSR.Troubleshooter.Option.DebugInfo", "Info") },
-        { value: "warnings", label: L("BSR.Troubleshooter.Option.DebugWarnings", "Warnings") },
-        { value: "debug", label: L("BSR.Troubleshooter.Option.DebugDebug", "Debug") },
-        { value: "all", label: L("BSR.Troubleshooter.Option.DebugAll", "All") }
+        { value: "none", label: L("BSR.Troubleshooter.Option.DebugNone") },
+        { value: "warnings", label: L("BSR.Troubleshooter.Option.DebugWarnings") },
+        { value: "info", label: L("BSR.Troubleshooter.Option.DebugInfo") },
+        { value: "debug", label: L("BSR.Troubleshooter.Option.DebugDebug") }
       ],
       summaryRows: [
-        { label: L("BSR.Troubleshooter.Summary.FoundryVersion", "Foundry Version"), value: report.core?.foundryVersion ?? "" },
-        { label: L("BSR.Troubleshooter.Summary.System", "System"), value: `${report.system?.id ?? ""} ${report.system?.version ?? ""}`.trim() },
-        { label: L("BSR.Troubleshooter.Summary.BSRVersion", "BSR Version"), value: report.module?.version ?? "" },
-        { label: L("BSR.Troubleshooter.Summary.ModuleCount", "Module Count"), value: game.i18n?.format?.("BSR.Troubleshooter.Summary.ModuleCountValue", { active: activeCount, total: modules.length }) ?? `Active: ${activeCount} | Installed: ${modules.length}` }
+        { label: L("BSR.Troubleshooter.Summary.FoundryVersion"), value: report.core?.foundryVersion ?? "" },
+        { label: L("BSR.Troubleshooter.Summary.System"), value: `${report.system?.id ?? ""} ${report.system?.version ?? ""}`.trim() },
+        { label: L("BSR.Troubleshooter.Summary.BSRVersion"), value: report.module?.version ?? "" },
+        { label: L("BSR.Troubleshooter.Summary.ModuleCount"), value: LF("BSR.Troubleshooter.Summary.ModuleCountValue", { active: activeCount, total: modules.length }) }
       ],
       settingsLayout, midiSettingsRows: buildMidiSummaryRows(),
       problemsRows: (logBuffer ?? []).map((e: LogEntry) => ({
         time: e.time, level: e.level, source: e.source,
-        message: e.message, stack: e.stack,
-        origin: e.origin ?? "unknown",
-        moduleId: e.moduleId ?? null,
+        message: e.message,
+        origin: e.origin ?? L("BSR.Troubleshooter.Value.Unknown"),
         inclusionReason: e.inclusionReason ?? ""
       })),
-      allModulesRows, reportJson: JSON.stringify(report, null, 2),
+      allModulesRows,
       labels: {
-        tabSummary:       L("BSR.Troubleshooter.Tab.Summary", "Summary"),
-        tabProblems:      L("BSR.Troubleshooter.Tab.Problems", "Problems"),
-        tabAllModules:    L("BSR.Troubleshooter.Tab.AllModules", "All Modules"),
-        sectionEnv:       L("BSR.Troubleshooter.Section.Environment", "Environment"),
-        sectionSettings:  L("BSR.Troubleshooter.Section.BSRSettings", "BSR Settings"),
-        sectionMidi:      L("BSR.Troubleshooter.Section.MidiQOLSettings", "MidiQOL Settings"),
-        sectionErrors:    L("BSR.Troubleshooter.Section.Errors", "BSR & Compatibility Module Errors"),
-        sectionAllMods:   L("BSR.Troubleshooter.Section.AllModules", "All Installed Modules"),
-        thSetting:        L("BSR.Troubleshooter.Table.Setting", "Setting"),
-        thValue:          L("BSR.Troubleshooter.Table.Value", "Value"),
-        thTime:           L("BSR.Troubleshooter.Table.Time", "Time"),
-        thLevel:          L("BSR.Troubleshooter.Table.Level", "Level"),
-        thOrigin:         L("BSR.Troubleshooter.Table.Origin", "Origin"),
-        thSource:         L("BSR.Troubleshooter.Table.Source", "Source"),
-        thMessage:        L("BSR.Troubleshooter.Table.Message", "Message"),
-        thModuleID:       L("BSR.Troubleshooter.Table.ModuleID", "Module ID"),
-        thStatus:         L("BSR.Troubleshooter.Table.Status", "Status"),
-        thTitle:          L("BSR.Troubleshooter.Table.Title", "Title"),
-        thVersion:        L("BSR.Troubleshooter.Table.Version", "Version"),
-        thFoundry:        L("BSR.Troubleshooter.Table.Foundry", "Foundry"),
-        badgeActive:      L("BSR.Troubleshooter.Badge.Active", "active"),
-        badgeOff:         L("BSR.Troubleshooter.Badge.Off", "off"),
-        hintErrorCapture: L("BSR.Troubleshooter.Hint.ErrorCapture", "Only errors directly related to Blind Skill Rolls or triggered through BSR integrations are shown here. Extended console capture is active while this window is open. Hover a problem row to see why it was included."),
-        hintNoErrors:     L("BSR.Troubleshooter.Hint.NoErrors", "No errors captured yet."),
-        hintExportNote:   L("BSR.Troubleshooter.Hint.ExportNote", "Export includes the filtered BSR log and a live console capture recorded while the troubleshooter was open."),
-        btnReload:        L("BSR.Troubleshooter.Button.Reload", "Reload"),
-        btnClearLog:      L("BSR.Troubleshooter.Button.ClearLog", "Clear Log"),
-        btnExportData:    L("BSR.Troubleshooter.Button.ExportData", "Export Data"),
-        lblDebug:         L("BSR.Troubleshooter.Label.Debug", "Debug")
+        tabSummary:       L("BSR.Troubleshooter.Tab.Summary"),
+        tabProblems:      L("BSR.Troubleshooter.Tab.Problems"),
+        tabAllModules:    L("BSR.Troubleshooter.Tab.AllModules"),
+        sectionEnv:       L("BSR.Troubleshooter.Section.Environment"),
+        sectionSettings:  L("BSR.Troubleshooter.Section.BSRSettings"),
+        sectionMidi:      L("BSR.Troubleshooter.Section.MidiQOLSettings"),
+        sectionErrors:    L("BSR.Troubleshooter.Section.Errors"),
+        sectionAllMods:   L("BSR.Troubleshooter.Section.AllModules"),
+        thSetting:        L("BSR.Troubleshooter.Table.Setting"),
+        thValue:          L("BSR.Troubleshooter.Table.Value"),
+        thTime:           L("BSR.Troubleshooter.Table.Time"),
+        thLevel:          L("BSR.Troubleshooter.Table.Level"),
+        thOrigin:         L("BSR.Troubleshooter.Table.Origin"),
+        thSource:         L("BSR.Troubleshooter.Table.Source"),
+        thMessage:        L("BSR.Troubleshooter.Table.Message"),
+        thModuleID:       L("BSR.Troubleshooter.Table.ModuleID"),
+        thStatus:         L("BSR.Troubleshooter.Table.Status"),
+        thTitle:          L("BSR.Troubleshooter.Table.Title"),
+        thVersion:        L("BSR.Troubleshooter.Table.Version"),
+        thFoundry:        L("BSR.Troubleshooter.Table.Foundry"),
+        badgeActive:      L("BSR.Troubleshooter.Badge.Active"),
+        badgeOff:         L("BSR.Troubleshooter.Badge.Off"),
+        hintErrorCapture: L("BSR.Troubleshooter.Hint.ErrorCapture"),
+        hintNoErrors:     L("BSR.Troubleshooter.Hint.NoErrors"),
+        hintExportNote:   L("BSR.Troubleshooter.Hint.ExportNote"),
+        btnReload:        L("BSR.Troubleshooter.Button.Reload"),
+        btnClearLog:      L("BSR.Troubleshooter.Button.ClearLog"),
+        btnExportData:    L("BSR.Troubleshooter.Button.ExportData"),
+        lblDebug:         L("BSR.Troubleshooter.Label.Debug"),
+        hintDebug:        L("BSR.Troubleshooter.Settings.DebugMode.Hint")
       }
     };
   }
@@ -665,16 +773,30 @@ class BsrTroubleshooterApp extends HandlebarsApplicationMixin(ApplicationV2) {
     super._onRender(_context, _options);
     startLiveCapture();
     applyThemeToElement(this.element);
-    const root = this.element; if (!root) return;
-    root.querySelectorAll("[data-tab]").forEach(btn => btn.addEventListener("click", () => { this.#activeTab = (btn as HTMLElement).dataset.tab!; this.render({ force: true }); }));
-    root.querySelector("[data-action='reload']")?.addEventListener("click", () => this.render({ force: true }));
-    root.querySelector("[data-action='clearLog']")?.addEventListener("click", () => { clearLog(); clearLiveLog(); ui.notifications.info(L("BSR.Troubleshooter.Notification.LogCleared", "Troubleshooter log cleared.")); this.render({ force: true }); });
-    root.querySelector("[data-action='export']")?.addEventListener("click", () => { const json = (root.querySelector("textarea[data-json]") as HTMLTextAreaElement | null)?.value; if (json) downloadJsonText(json); else downloadJson(buildReportObject()); });
-    root.querySelector("[data-action='debugMode']")?.addEventListener("change", async (ev: Event) => {
+    this.element?.querySelector("[data-action='debugMode']")?.addEventListener("change", async (ev: Event) => {
       const val = (ev.currentTarget as HTMLSelectElement).value;
-      try { await game.settings.set(MOD, "debugMode", val); setDebugMode(val); } catch { /* ignore */ }
+      try { await game.settings.set(MOD, "debugMode", val); setDebugMode(val); } catch (e) { dbgWarn("troubleshooter | storing the debug mode failed", e); }
     });
   }
+
+  _onShowTabAction(_event: Event, target: HTMLElement): void {
+    this.#activeTab = target.dataset.tab ?? "summary";
+    void this.render({ force: true });
+  }
+
+  _onReloadAction(): void {
+    this.#report = null;
+    void this.render({ force: true });
+  }
+
+  _onClearLogAction(): void {
+    clearLog(); clearLiveLog();
+    ui.notifications.info(L("BSR.Troubleshooter.Notification.LogCleared"));
+    this._onReloadAction();
+  }
+
+  /** Builds the report at click time, so entries captured after rendering are part of the export. */
+  _onExportAction(): void { downloadJson(buildReportObject()); }
 
   async close(options: Record<string, unknown> = {}): Promise<void> {
     stopLiveCapture();
@@ -687,37 +809,44 @@ class BsrTroubleshooterApp extends HandlebarsApplicationMixin(ApplicationV2) {
 Hooks.once("init", () => {
   try {
     game.settings.register(MOD, "debugMode", {
-      name:  L("BSR.Troubleshooter.Settings.DebugMode.Name", "Debug mode"),
-      hint:  L("BSR.Troubleshooter.Settings.DebugMode.Hint", "Controls how much detail BSR logs to the browser console."),
-      scope: "client", config: false, restricted: false, type: String,
-      choices: { none: L("BSR.Troubleshooter.Option.DebugNone", "None"), info: L("BSR.Troubleshooter.Option.DebugInfo", "Info"), warnings: L("BSR.Troubleshooter.Option.DebugWarnings", "Warnings"), debug: L("BSR.Troubleshooter.Option.DebugDebug", "Debug"), all: L("BSR.Troubleshooter.Option.DebugAll", "All") },
+      name:  "BSR.Troubleshooter.Settings.DebugMode.Name",
+      scope: "client", config: false, type: String,
+      choices: { none: "BSR.Troubleshooter.Option.DebugNone", warnings: "BSR.Troubleshooter.Option.DebugWarnings", info: "BSR.Troubleshooter.Option.DebugInfo", debug: "BSR.Troubleshooter.Option.DebugDebug" },
       default: "none",
       onChange: (value: unknown) => { try { setDebugMode(value); } catch { /* ignore */ } }
     });
+    // Client settings are readable right after registration, so output between init and ready follows the stored level.
+    try { setDebugMode(game.settings.get(MOD, "debugMode")); } catch { /* ignore */ }
   } catch (e) { console.warn("[BSR]", "Failed to register debug mode setting:", e); }
 
   try {
     game.settings.registerMenu(MOD, "troubleshooter", {
-      name: "BSR.Troubleshooter.Settings.Name",
+      name: "BSR.Troubleshooter.Title",
       label: "BSR.Troubleshooter.Button.Open",
       hint: "BSR.Troubleshooter.Note.MenuHint",
-      icon: "fas fa-stethoscope", restricted: true, type: BsrTroubleshooterApp
+      icon: "fa-solid fa-stethoscope", restricted: true, type: BsrTroubleshooterApp
     });
   } catch (e) { console.warn("BSR | Failed to register troubleshooter menu:", e); }
 });
 
 Hooks.once("ready", () => {
-  try { setDebugMode(game.settings.get(MOD, "debugMode")); } catch { /* ignore */ }
+  try {
+    const stored = game.settings.get(MOD, "debugMode");
+    setDebugMode(stored);
+    // "all" was removed as a choice; rewrite a stored selection so the client setting matches an offered value again.
+    if (String(stored).toLowerCase() === "all") void Promise.resolve(game.settings.set(MOD, "debugMode", "debug")).catch(() => { /* ignore */ });
+  } catch { /* ignore */ }
 });
 
 Hooks.once("init", () => {
   const mod = game.modules.get(MOD);
   if (mod) {
     mod.api = Object.freeze({
+      // The troubleshooter is a GM tool (its menu entry is GM-restricted); the window and the report follow that.
       open: () => BsrTroubleshooterApp.open(),
-      export: () => downloadJson(buildReportObject()),
+      export: () => { if (game.user?.isGM) downloadJson(buildReportObject()); },
       clearLog: () => { clearLog(); clearLiveLog(); },
-      buildReportObject,
+      buildReportObject: () => (game.user?.isGM ? buildReportObject() : null),
       capture: ({ level = "warn", message = "", source = "api", origin = null }: { level?: string; message?: string; source?: string; origin?: string | null } = {}) => {
         pushLog({
           level, message: String(message), source, origin,

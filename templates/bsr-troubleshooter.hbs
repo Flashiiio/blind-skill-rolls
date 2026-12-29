@@ -1,11 +1,11 @@
 <div class="bsr-ts">
-  <nav class="bsr-ts__tabs">
-    <button type="button" class="bsr-btn bsr-btn-sm bsr-ts__tab {{#if (eq activeTab 'summary')}}bsr-ts__tab--active{{/if}}" data-tab="summary"><i class="fa-solid fa-clipboard-list"></i> {{labels.tabSummary}}</button>
-    <button type="button" class="bsr-btn bsr-btn-sm bsr-ts__tab {{#if (eq activeTab 'problems')}}bsr-ts__tab--active{{/if}}" data-tab="problems"><i class="fa-solid fa-triangle-exclamation"></i> {{labels.tabProblems}}</button>
-    <button type="button" class="bsr-btn bsr-btn-sm bsr-ts__tab {{#if (eq activeTab 'all')}}bsr-ts__tab--active{{/if}}" data-tab="all"><i class="fa-solid fa-cubes"></i> {{labels.tabAllModules}}</button>
+  <nav class="bsr-ts__tabs" role="tablist">
+    <button type="button" class="bsr-btn bsr-btn-sm bsr-ts__tab {{#if (eq activeTab 'summary')}}bsr-ts__tab--active{{/if}}" role="tab" aria-selected="{{#if (eq activeTab 'summary')}}true{{else}}false{{/if}}" data-action="showTab" data-tab="summary"><i class="fa-solid fa-clipboard-list"></i> {{labels.tabSummary}}</button>
+    <button type="button" class="bsr-btn bsr-btn-sm bsr-ts__tab {{#if (eq activeTab 'problems')}}bsr-ts__tab--active{{/if}}" role="tab" aria-selected="{{#if (eq activeTab 'problems')}}true{{else}}false{{/if}}" data-action="showTab" data-tab="problems"><i class="fa-solid fa-triangle-exclamation"></i> {{labels.tabProblems}}</button>
+    <button type="button" class="bsr-btn bsr-btn-sm bsr-ts__tab {{#if (eq activeTab 'all')}}bsr-ts__tab--active{{/if}}" role="tab" aria-selected="{{#if (eq activeTab 'all')}}true{{else}}false{{/if}}" data-action="showTab" data-tab="all"><i class="fa-solid fa-cubes"></i> {{labels.tabAllModules}}</button>
   </nav>
 
-  <section class="bsr-ts__body">
+  <section class="bsr-ts__body scrollable">
 
     {{#if (eq activeTab 'summary')}}
       {{!-- Info strip --}}
@@ -193,17 +193,16 @@
 
   <footer class="bsr-footer">
     <div class="bsr-ts__debugMode">
-      <label class="bsr-ts__debugModeLabel">{{labels.lblDebug}}</label>
-      <select data-action="debugMode" class="bsr-ts__debugModeSelect">
+      <label class="bsr-ts__debugModeLabel" for="bsr-ts-debug-mode">{{labels.lblDebug}}</label>
+      <select id="bsr-ts-debug-mode" data-action="debugMode" class="bsr-ts__debugModeSelect" title="{{labels.hintDebug}}">
         {{#each debugModeChoices}}
           <option value="{{value}}" {{#if (eq value ../debugMode)}}selected{{/if}}>{{label}}</option>
         {{/each}}
       </select>
     </div>
-    <button type="button" class="bsr-btn bsr-btn-sm" data-action="reload"><i class="fas fa-sync"></i> {{labels.btnReload}}</button>
-    <button type="button" class="bsr-btn bsr-btn-sm" data-action="clearLog"><i class="fas fa-trash"></i> {{labels.btnClearLog}}</button>
-    <button type="button" class="bsr-btn bsr-btn-sm" data-action="export"><i class="fas fa-file-export"></i> {{labels.btnExportData}}</button>
+    <button type="button" class="bsr-btn bsr-btn-sm" data-action="reload"><i class="fa-solid fa-rotate"></i> {{labels.btnReload}}</button>
+    <button type="button" class="bsr-btn bsr-btn-sm" data-action="clearLog"><i class="fa-solid fa-trash"></i> {{labels.btnClearLog}}</button>
+    <button type="button" class="bsr-btn bsr-btn-sm" data-action="export"><i class="fa-solid fa-file-export"></i> {{labels.btnExportData}}</button>
   </footer>
 
-  <textarea data-json class="bsr-ts__hiddenJson">{{reportJson}}</textarea>
 </div>

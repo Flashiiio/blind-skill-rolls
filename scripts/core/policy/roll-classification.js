@@ -29,6 +29,68 @@ export function getRollMetadata(message) {
         tool: id(roll.tool, d5.tool, context.tool)
     };
 }
-export function isDeathSaveMessage(message) {
-    return getRollMetadata(message).type === "death" || record(message).flavor === "Death Saving Throw";
+/** True when a message under creation carries at least one roll. Plain chat text and whispers never do. */
+export function hasRolls(...sources) {
+    return sources.some(source => {
+        const rolls = record(source).rolls;
+        return Array.isArray(rolls) && rolls.length > 0;
+    });
+}
+/**
+ * The roll type dnd5e stamps on its rolls (`roll.options.rollType`: "check", "save", ...), read from the first roll of
+ * a message under creation that carries one. A `/roll` formula, a table draw, or a macro roll has none.
+ */
+export function rollTypeOf(message) {
+    const rolls = record(message).rolls;
+    if (!Array.isArray(rolls))
+        return null;
+    for (const roll of rolls) {
+        const type = record(record(roll).options).rollType;
+        if (typeof type === "string" && type)
+            return type;
+    }
+    return null;
+}
+function deathSaveLabels() {
+    const labels = ["Death Saving Throw"];
+    try {
+        const localized = game.i18n.localize("DND5E.DeathSavingThrow");
+        if (localized && localized !== "DND5E.DeathSavingThrow")
+            labels.push(localized);
+    }
+    catch { /* i18n not ready */ }
+    return labels;
+}
+function isDeathSaveSource(message) {
+    if (getRollMetadata(message).type === "death")
+        return true;
+    // Untyped messages only carry the flavor, which dnd5e writes in the client's language.
+    const flavor = record(message).flavor;
+    if (typeof flavor !== "string" || !flavor)
+        return false;
+    return deathSaveLabels().some(label => flavor.includes(label));
+}
+/** True when one of the sources (a message, its creation data) is a death saving throw. */
+export function isDeathSaveMessage(...sources) {
+    return sources.some(isDeathSaveSource);
+}
+/** dnd5e lists every hook family a roll passes through in `config.hookNames`. */
+export function hasHookName(config, ...names) {
+    const hookNames = record(config).hookNames;
+    return Array.isArray(hookNames) && names.some(name => hookNames.includes(name));
+}
+export function isDeathSaveConfig(config) {
+    return hasHookName(config, "deathSave");
+}
+/** Actor id of a roll configuration. Attack and damage rolls pass the activity as subject; only an Actor subject carries the id itself. */
+export function resolveActorId(config) {
+    const source = record(config);
+    const subject = record(source.subject);
+    const fromSubject = subject.documentName === "Actor" ? subject.id : record(subject.actor).id;
+    return id(fromSubject, source.actorId);
+}
+/** dnd5e sends concentration rolls as saving throws with `system.type = "concentration"`; they are not governed by the save entries. */
+export function isConcentrationMessage(message) {
+    const source = record(message);
+    return source.type === "save" && record(source.system).type === "concentration";
 }
